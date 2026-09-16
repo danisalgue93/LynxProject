@@ -15,6 +15,18 @@ interface CreateDuelModalProps {
   onSubmit: (duel: CreateDuelParams) => void;
 }
 
+const MAX_DUEL_LIFETIME_S = 7 * 24 * 60 * 60;
+
+// create_duel requires expires_ts <= the parent market's cutoff_ts, and the
+// market's on-chain cutoff is exactly floor(cutoffAt / 1000) (see createMarket
+// in useProgram). The previous default — now + 7 days, regardless of the
+// market — made every duel on a market closing sooner than that fail on-chain
+// with DuelExpired. Expire at the cutoff, capped at the usual 7 days.
+function duelExpiryFor(market: Market): number {
+  const cutoffS = Math.floor(market.cutoffAt / 1000);
+  return Math.min(cutoffS, Math.floor(Date.now() / 1000) + MAX_DUEL_LIFETIME_S);
+}
+
 export function CreateDuelModal({ onClose, onSubmit }: CreateDuelModalProps) {
   const { t } = useTranslation();
   const dialogRef = useFocusTrap<HTMLDivElement>(true, onClose);
@@ -70,7 +82,21 @@ export function CreateDuelModal({ onClose, onSubmit }: CreateDuelModalProps) {
     try {
       await executeTransaction(
         async () => {
-          await onSubmit({ marketId: selectedMarket.id, side, amount, currency, type: duelType });
+          // The duel's parent market is the one picked HERE, and its on-chain
+          // address has to travel with it: without it createDuel silently fell
+          // back to the legacy off-chain duel. The pages used to attach the
+          // address of whatever market was open in their own detail view —
+          // none when opened from the duels section, or the wrong one if the
+          // user picked a different market in this modal.
+          await onSubmit({
+            marketId: selectedMarket.id,
+            onChainMarket: selectedMarket.onChainMarket,
+            side,
+            amount,
+            currency,
+            type: duelType,
+            expiresTs: duelExpiryFor(selectedMarket),
+          });
           return `create-duel-${Date.now()}`;
         },
         {

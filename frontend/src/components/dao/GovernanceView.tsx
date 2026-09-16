@@ -61,6 +61,10 @@ export function GovernanceView({ readOnly = false }: { readOnly?: boolean }) {
           pendingMessage: t('governance.votePending', 'Casting {{voteType}} vote...', { voteType }),
           successMessage: t('governance.voteSuccess', 'Vote cast successfully!'),
           errorMessage: t('governance.voteFailed', 'Failed to cast vote'),
+          // executeTransaction already toasts on failure and rethrows; the catch
+          // below toasts as well (it special-cases "already voted"), so without
+          // this every failed vote showed the SAME error twice.
+          suppressErrorToast: true,
           explorerUrl: (txHash) => getTxExplorerUrl(txHash)
         }
       );

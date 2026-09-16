@@ -1,4 +1,6 @@
 import { getErrorMessage } from '@/src/lib/errors';
+import i18next from 'i18next';
+import { eventBus } from '../lib/eventBus';
 import { useState, useCallback, useRef } from 'react';
 import { Market, Duel, Proposal, Portfolio, Position, DaoStats } from '../types';
 import { useWallet, useConnection } from '@solana/wallet-adapter-react';
@@ -34,7 +36,25 @@ import {
   type OnChainOutcome,
   type DuelType,
   type StakeInfo,
+  toOnChainDuelType,
+  rivalOutcomeForDuel,
 } from '../lib/lynxProgram';
+
+// User-facing error text in the UI language. Falls back to the English text
+// when i18next is not initialised (e.g. in tests).
+function tr(key: string, fallback: string): string {
+  return i18next.isInitialized ? String(i18next.t(key, { defaultValue: fallback })) : fallback;
+}
+
+// After an on-chain duel action the indexer needs a moment to see the new
+// account, even with the /api/onchain/sync nudge. Notify twice — immediately and
+// again once the indexer has had time — so every duel list refreshes on its own
+// instead of only when the user leaves the tab and comes back.
+const INDEXER_SETTLE_MS = 2_500;
+function notifyDuelChange(event: 'duel:created' | 'duel:accepted' | 'duel:updated') {
+  eventBus.emit(event, {});
+  setTimeout(() => eventBus.emit(event, {}), INDEXER_SETTLE_MS);
+}
 
 /**
  * Web3 Program Integration Hook Structure
@@ -112,6 +132,11 @@ function mapOnChainDuel(d: OnChainDuelDto): Duel {
     onChainDuel: d.pubkey,
     onChainMarket: d.parentMarket,
     duelType: d.duelType,
+    // The indexer does not carry the parent market's shape, but a three-way
+    // duel only exists on ternary markets (the create modal enforces it).
+    // Without this flag the duel card showed the plain "Accept" button for
+    // 1v1vP duels instead of letting the rival pick one of the free sides.
+    isTernary: d.duelType === 'OneVOneVProtocol',
   };
 }
 
@@ -462,8 +487,7 @@ export function useProgram() {
     startOp(opId);
     try {
       if (publicKey && duelParams.onChainMarket && (duelParams.currency ?? 'SOL') === 'SOL') {
-        const duelType: DuelType = (duelParams.type === 'protocol' || duelParams.type === 'OneVOneVProtocol')
-          ? 'OneVOneVProtocol' : 'OneVOne';
+        const duelType: DuelType = toOnChainDuelType(duelParams.type);
         const expiresTs = duelParams.expiresTs ?? Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60;
         const { tx } = await buildCreateDuelTx({
           creator: publicKey,
@@ -474,6 +498,7 @@ export function useProgram() {
           expiresTs,
         });
         const signature = await signAndSendOnChain(tx);
+        notifyDuelChange('duel:created');
         return { signature, onChain: true as const };
       }
       const currentWallet = await ensureApproved();
@@ -628,6 +653,17 @@ export function useProgram() {
     startOp(opId);
     try {
       if (publicKey && /^\d+$/.test(proposalId)) {
+        // The vote's weight is the voter's staked LYNX, and the program also
+        // requires that stake to predate the proposal (anti flash-stake). With
+        // no StakePosition account at all the instruction cannot even be built,
+        // and the wallet surfaces a bare "Unexpected error" — check first and
+        // say what is actually missing.
+        const stake = await readStakePosition(connection, publicKey);
+        if (!stake || stake.amount <= 0) {
+          throw new Error(
+            tr('governance.needStakeToVote', 'To vote you need LYNX staked before the proposal was created.')
+          );
+        }
         const tx = buildCastDaoVoteTx({ voter: publicKey, proposalId: BigInt(proposalId), voteYes: voteType === 'yes' });
         const signature = await signAndSendOnChain(tx);
         return { signature, onChain: true as const };
@@ -640,7 +676,7 @@ export function useProgram() {
     } finally {
       endOp(opId);
     }
-  }, [publicKey, ensureApproved, signAndSendOnChain, startOp, endOp]);
+  }, [publicKey, connection, ensureApproved, signAndSendOnChain, startOp, endOp]);
 
   // Staking is on-chain (phase 5): stake/unstake/claim build and sign real Anchor
   // transactions against the user's own LYNX, and the staked balance / pending
@@ -705,14 +741,32 @@ export function useProgram() {
     const opId = `acceptDuel-${Date.now()}`;
     startOp(opId);
     try {
-      if (publicKey && typeof duel === 'object' && duel.onChainDuel && duel.onChainMarket && position) {
+      // An on-chain duel can only be accepted on-chain: the backend's off-chain
+      // store has never heard of it, so falling back there (as it used to when
+      // no side was passed — i.e. every plain 1v1) only produced "Duel not found".
+      if (typeof duel === 'object' && duel.onChainDuel) {
+        if (!publicKey) {
+          throw new Error(tr('duels.connectWalletToAccept', 'Connect your wallet (Phantom) to accept this duel.'));
+        }
+        if (!duel.onChainMarket) {
+          throw new Error(tr('duels.missingMarket', 'This duel has no on-chain market; refresh the page and try again.'));
+        }
+        const rivalOutcome = rivalOutcomeForDuel(
+          toOnChainOutcome(duel.positionA),
+          duel.duelType,
+          position ? toOnChainOutcome(position) : undefined
+        );
+        if (!rivalOutcome) {
+          throw new Error(tr('duels.chooseSide', 'Choose your side to accept this duel.'));
+        }
         const tx = buildAcceptDuelTx({
           rival: publicKey,
           duel: new PublicKey(duel.onChainDuel),
           parentMarket: new PublicKey(duel.onChainMarket),
-          rivalOutcome: toOnChainOutcome(position),
+          rivalOutcome,
         });
         const signature = await signAndSendOnChain(tx);
+        notifyDuelChange('duel:accepted');
         return { signature, onChain: true as const };
       }
       const duelId = typeof duel === 'string' ? duel : duel.id;
@@ -735,6 +789,7 @@ export function useProgram() {
       if (publicKey && typeof duel === 'object' && duel.onChainDuel) {
         const tx = buildCancelDuelTx({ creator: publicKey, duel: new PublicKey(duel.onChainDuel) });
         const signature = await signAndSendOnChain(tx);
+        notifyDuelChange('duel:updated');
         return { signature, onChain: true as const };
       }
       const duelId = typeof duel === 'string' ? duel : duel.id;

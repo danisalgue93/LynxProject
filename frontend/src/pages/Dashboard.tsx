@@ -249,9 +249,9 @@ export function Dashboard() {
             onClose={() => setIsCreateDuelOpen(false)} 
             onSubmit={async (data) => {
               try {
-                // Carry the parent market's on-chain pubkey so the duel is
-                // created on-chain (SOL) when the market lives on-chain.
-                await createDuel({ ...data, onChainMarket: selectedMarket?.onChainMarket });
+                // The modal already carries the on-chain address of the market
+                // chosen in it; do not override it with this page's selection.
+                await createDuel(data);
                 setIsCreateDuelOpen(false);
               } catch (e) {
                 console.error(e);

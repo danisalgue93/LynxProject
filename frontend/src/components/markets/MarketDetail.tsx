@@ -1,4 +1,6 @@
 import { getErrorMessage } from '@/src/lib/errors';
+import { eventBus } from '@/src/lib/eventBus';
+import { DuelCard } from '@/src/components/duels/DuelCard';
 import { useState, useEffect } from 'react';
 import { Market, Position, Duel, Candle } from "@/src/types";
 import {
@@ -14,12 +16,10 @@ import {
   Zap,
   BarChart3,
   ArrowRight,
-  Sword,
-  Wallet,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { cn } from "@/src/lib/utils";
-import { useProgram, type PositionEntry } from "@/src/hooks/useProgram";
+import { useProgram, type PositionEntry, type OrderBookEntry } from "@/src/hooks/useProgram";
 import { useFocusTrap } from "@/src/hooks/useFocusTrap";
 import { useBlockchainTransaction } from "@/src/hooks/useBlockchainTransaction";
 import { useToast } from "@/src/context/ToastContext";
@@ -162,11 +162,13 @@ export function MarketDetail({
 }: MarketDetailProps) {
   const { t } = useTranslation();
   const dialogRef = useFocusTrap<HTMLDivElement>(true, onClose);
-  const { fetchDuels, executeTrade, fetchPositions, claimPosition } =
+  const { fetchDuels, executeTrade, fetchPositions, claimPosition, fetchOrderBook } =
     useProgram();
   const { executeTransaction } = useBlockchainTransaction();
   const { addToast } = useToast();
   const [marketDuels, setMarketDuels] = useState<Duel[]>([]);
+  const [bookBids, setBookBids] = useState<OrderBookEntry[]>([]);
+  const [bookAsks, setBookAsks] = useState<OrderBookEntry[]>([]);
 
   const [betAmount, setBetAmount] = useState("5.0");
   const [selectedSide, setSelectedSide] = useState<Position>(Position.YES);
@@ -213,14 +215,50 @@ export function MarketDetail({
   }, [market.id, market.status, market.result, fetchPositions]);
 
   useEffect(() => {
-    if (activeMode === "duels") {
-      const loadDuels = async () => {
-        const duels = await fetchDuels();
-        setMarketDuels(duels.filter((d) => d.parentMarketId === market.id));
-      };
-      loadDuels();
-    }
-  }, [fetchDuels, activeMode, market.id]);
+    if (activeMode !== "duels") return;
+    const loadDuels = async () => {
+      const duels = await fetchDuels();
+      // On-chain duels carry the market's ACCOUNT ADDRESS as parentMarketId, not
+      // the backend's market id, so comparing against market.id alone left this
+      // tab empty for every duel that lives on the chain.
+      setMarketDuels(
+        duels.filter(
+          (d) =>
+            d.parentMarketId === market.id ||
+            (!!market.onChainMarket && d.parentMarketId === market.onChainMarket)
+        )
+      );
+    };
+    loadDuels();
+    // Refresh when a duel is created, accepted or cancelled anywhere in the app,
+    // instead of only when the user leaves this tab and comes back.
+    const unsubscribes = [
+      eventBus.on('duel:created', loadDuels),
+      eventBus.on('duel:accepted', loadDuels),
+      eventBus.on('duel:updated', loadDuels),
+    ];
+    return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
+  }, [fetchDuels, activeMode, market.id, market.onChainMarket]);
+
+  // The book tab used to render five hardcoded prices (0.645, 0.64, ...) and a
+  // "Connect wallet to trade" card that showed even with the wallet already
+  // connected — it was a mock-up, never wired to anything. Read this market's
+  // real order book instead.
+  useEffect(() => {
+    if (activeMode !== "book") return;
+    const loadBook = async () => {
+      try {
+        const book = await fetchOrderBook(market.id, market.id);
+        setBookBids((book?.bids ?? []).slice(0, 5));
+        setBookAsks((book?.asks ?? []).slice(0, 5));
+      } catch (err) {
+        console.error("Failed to load the market order book", err);
+      }
+    };
+    loadBook();
+    const unsubscribe = eventBus.on("orderbook:updated", loadBook);
+    return () => unsubscribe();
+  }, [activeMode, fetchOrderBook, market.id]);
 
   const handleQuickBet = async () => {
     if (readOnly) {
@@ -252,6 +290,9 @@ export function MarketDetail({
           }),
           successMessage: t("marketDetail.tradeSuccess", "Trade executed successfully!"),
           errorMessage: t("marketDetail.tradeFailed", "Trade failed"),
+          // executeTransaction already toasts on failure and rethrows, and the
+          // catch below toasts too — without this the same error appeared twice.
+          suppressErrorToast: true,
           explorerUrl: (txHash) => getTxExplorerUrl(txHash),
         },
       );
@@ -288,6 +329,8 @@ export function MarketDetail({
           pendingMessage: t("marketDetail.claimPending", "Claiming payout..."),
           successMessage: t("marketDetail.claimSuccess", "Position claimed successfully!"),
           errorMessage: t("marketDetail.claimFailed", "Failed to claim position"),
+          // Same duplicate-toast fix as the quick bet above.
+          suppressErrorToast: true,
           explorerUrl: (txHash) => getTxExplorerUrl(txHash),
         },
       );
@@ -603,17 +646,23 @@ export function MarketDetail({
                       {t("marketDetail.buyOrders", "Buy Orders")}
                     </h4>
                     <div className="space-y-1 font-mono text-[10px] md:text-[11px]">
-                      {[0.645, 0.64, 0.635, 0.63, 0.625].map((p, i) => (
-                        <div
-                          key={i}
-                          className="flex justify-between p-1.5 md:p-2 hover:bg-white/5 rounded transition-colors group"
-                        >
-                          <span className="text-[#00FFD1]">{p.toFixed(3)}</span>
-                          <span className="text-[#52525B] group-hover:text-white">
-                            12.5
-                          </span>
-                        </div>
-                      ))}
+                      {bookBids.length === 0 ? (
+                        <p className="text-[8px] md:text-[10px] font-bold text-[#52525B] uppercase tracking-widest p-1.5 md:p-2">
+                          {t("marketDetail.noOrders", "No orders")}
+                        </p>
+                      ) : (
+                        bookBids.map((order) => (
+                          <div
+                            key={order.id}
+                            className="flex justify-between p-1.5 md:p-2 hover:bg-white/5 rounded transition-colors group"
+                          >
+                            <span className="text-[#00FFD1]">{Number(order.price).toFixed(3)}</span>
+                            <span className="text-[#52525B] group-hover:text-white">
+                              {Number(order.remaining ?? order.amount).toLocaleString()}
+                            </span>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
                   <div>
@@ -621,17 +670,23 @@ export function MarketDetail({
                       {t("marketDetail.sellOrders", "Sell Orders")}
                     </h4>
                     <div className="space-y-1 font-mono text-[10px] md:text-[11px]">
-                      {[0.615, 0.61, 0.605, 0.6, 0.595].map((p, i) => (
-                        <div
-                          key={i}
-                          className="flex justify-between p-1.5 md:p-2 hover:bg-white/5 rounded transition-colors group"
-                        >
-                          <span className="text-red-400">{p.toFixed(3)}</span>
-                          <span className="text-[#52525B] group-hover:text-white">
-                            8.2
-                          </span>
-                        </div>
-                      ))}
+                      {bookAsks.length === 0 ? (
+                        <p className="text-[8px] md:text-[10px] font-bold text-[#52525B] uppercase tracking-widest p-1.5 md:p-2">
+                          {t("marketDetail.noOrders", "No orders")}
+                        </p>
+                      ) : (
+                        bookAsks.map((order) => (
+                          <div
+                            key={order.id}
+                            className="flex justify-between p-1.5 md:p-2 hover:bg-white/5 rounded transition-colors group"
+                          >
+                            <span className="text-red-400">{Number(order.price).toFixed(3)}</span>
+                            <span className="text-[#52525B] group-hover:text-white">
+                              {Number(order.remaining ?? order.amount).toLocaleString()}
+                            </span>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
                 </div>
@@ -642,20 +697,12 @@ export function MarketDetail({
                       isLynx ? "text-[#9945FF]" : "text-[#00FFD1]",
                     )}
                   />
-                  <p className="text-[8px] md:text-[10px] font-bold text-[#52525B] uppercase tracking-widest mb-4">
+                  <p className="text-[8px] md:text-[10px] font-bold text-[#52525B] uppercase tracking-widest">
                     {t(
-                      "marketDetail.connectToTrade",
-                      "Connect wallet to trade",
+                      "marketDetail.bookHint",
+                      "Place and cancel orders from the Order Book menu",
                     )}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => onAuthRequired?.(t("marketDetail.actionBuyMarket", "buy or sell in markets"))}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#00FFD1] text-black text-xs font-bold uppercase rounded hover:bg-[#00E5BC] transition-colors"
-                  >
-                    <Wallet className="w-4 h-4" />
-                    {t("marketDetail.connectWallet", "Connect Wallet")}
-                  </button>
                 </div>
               </motion.div>
             )}
@@ -692,57 +739,11 @@ export function MarketDetail({
 
                 <div className="grid grid-cols-1 gap-3">
                   {marketDuels.length > 0 ? (
-                    marketDuels.map((duel) => (
-                      <div
-                        key={duel.id}
-                        className={cn(
-                          "p-4 rounded border flex items-center justify-between group hover:scale-[1.01] transition-all cursor-pointer",
-                          isLynx
-                            ? "bg-[#9945FF]/5 border-[#9945FF]/20"
-                            : "bg-[#18181B] border-[#27272A]",
-                        )}
-                      >
-                        <div className="flex items-center gap-4">
-                          <div
-                            className={cn(
-                              "w-10 h-10 rounded flex items-center justify-center border",
-                              isLynx
-                                ? "bg-[#9945FF]/10 border-[#9945FF]/20 text-[#9945FF]"
-                                : "bg-[#18181B] border-[#27272A] text-white",
-                            )}
-                          >
-                            <Sword className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <div className="text-[10px] text-[#52525B] font-bold uppercase mb-0.5">
-                              {t(
-                                "marketDetail.creator",
-                                "Creator: {{creator}}",
-                                { creator: duel.creator },
-                              )}
-                            </div>
-                            <div className="text-sm font-bold text-white uppercase italic tracking-tighter">
-                              {t("marketDetail.versus", "VERSUS {{position}}", {
-                                position: duel.positionA,
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div className="text-[10px] text-[#52525B] font-bold uppercase mb-0.5">
-                            {t("marketDetail.stakeStandalone", "Stake")}
-                          </div>
-                          <div
-                            className={cn(
-                              "font-mono font-bold",
-                              isLynx ? "text-[#9945FF]" : "text-[#00FFD1]",
-                            )}
-                          >
-                            {duel.amount} {market.currency}
-                          </div>
-                        </div>
-                      </div>
-                    ))
+                    // This tab used to render a read-only summary, so a duel
+                    // could be seen here but not accepted or cancelled. Reuse
+                    // the same card as the duels menu, which carries the
+                    // accept / cancel-and-refund actions.
+                    marketDuels.map((duel) => <DuelCard key={duel.id} duel={duel} />)
                   ) : (
                     <div className="p-20 border border-dashed border-[#27272A] rounded-xl text-center">
                       <p className="text-[10px] font-bold text-[#52525B] uppercase tracking-widest">

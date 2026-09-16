@@ -75,6 +75,9 @@
     "CANCELLED": "CANCELADO"
   },
   "duels": {
+    "connectWalletToAccept": "Conecta tu wallet (Phantom) para aceptar este duelo.",
+    "missingMarket": "Este duelo no tiene mercado en la cadena; recarga la página y vuelve a probar.",
+    "chooseSide": "Elige tu lado para aceptar este duelo.",
     "title": "Duelos 1v1",
     "subtitle": "Gobernanza Protocolo Dex",
     "createNew": "Crear Nuevo Duelo",
@@ -139,6 +142,8 @@
     "createSuccess": "Duelo creado correctamente"
   },
   "marketDetail": {
+    "noOrders": "Sin órdenes",
+    "bookHint": "Pon o cancela órdenes desde el menú Libro de órdenes",
     "special": "ESPECIAL",
     "oracle": "ORÁCULO: SWITCHBOARD",
     "ratio": "Ratio",
@@ -495,6 +500,7 @@
     "connectedViaEmail": "Conectado mediante email"
   },
   "governance": {
+    "needStakeToVote": "Para votar necesitas tener LYNX bloqueados (staking) desde antes de que se creara la propuesta.",
     "loading": "Cargando datos de gobernanza...",
     "daoGovernance": "GOBERNANZA DAO",
     "communityHall": "Sala de la Comunidad",
@@ -585,5 +591,8 @@
     "errorId": "ID de error:",
     "tryAgain": "Reintentar",
     "reload": "Recargar página"
+  },
+  "errors": {
+    "tooManyRequests": "Demasiados intentos seguidos. Espera unos minutos y vuelve a probar."
   }
 }

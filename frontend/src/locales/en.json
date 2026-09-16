@@ -75,6 +75,9 @@
     "CANCELLED": "CANCELLED"
   },
   "duels": {
+    "connectWalletToAccept": "Connect your wallet (Phantom) to accept this duel.",
+    "missingMarket": "This duel has no on-chain market; refresh the page and try again.",
+    "chooseSide": "Choose your side to accept this duel.",
     "title": "1v1 Duels",
     "subtitle": "Dex Protocol Governance",
     "createNew": "Create New Duel",
@@ -139,6 +142,8 @@
     "createSuccess": "Duel created successfully!"
   },
   "marketDetail": {
+    "noOrders": "No orders",
+    "bookHint": "Place and cancel orders from the Order Book menu",
     "special": "SPECIAL",
     "oracle": "ORACLE: SWITCHBOARD",
     "ratio": "Ratio",
@@ -495,6 +500,7 @@
     "connectedViaEmail": "Connected via email"
   },
   "governance": {
+    "needStakeToVote": "To vote you need LYNX staked before the proposal was created.",
     "loading": "Loading governance data...",
     "daoGovernance": "DAO GOVERNANCE",
     "communityHall": "Community Hall",
@@ -585,5 +591,8 @@
     "errorId": "Error ID:",
     "tryAgain": "Try again",
     "reload": "Reload page"
+  },
+  "errors": {
+    "tooManyRequests": "Too many attempts in a row. Wait a few minutes and try again."
   }
 }

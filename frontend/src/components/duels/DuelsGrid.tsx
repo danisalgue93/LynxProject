@@ -29,7 +29,8 @@ export function DuelsGrid({ onCreateDuel, readOnly = false }: DuelsGridProps) {
     const onUpdate = () => { loadDuels(); };
     const offCreated = eventBus.on('duel:created', onUpdate);
     const offAccepted = eventBus.on('duel:accepted', onUpdate);
-    return () => { offCreated(); offAccepted(); };
+    const offUpdated = eventBus.on('duel:updated', onUpdate);
+    return () => { offCreated(); offAccepted(); offUpdated(); };
   }, [fetchDuels]);
 
   const filteredDuels = duels.filter(duel => {

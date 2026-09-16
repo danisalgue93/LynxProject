@@ -108,12 +108,18 @@ describe('buildAcceptDuelTx', () => {
 });
 
 describe('buildCancelDuelTx', () => {
-  it('takes no args and uses the CancelDuel accounts (creator signs)', () => {
+  it('sends the CancelDuel accounts with config first (creator signs)', () => {
     const duel = Keypair.generate().publicKey;
     const ix = lynx.buildCancelDuelTx({ creator, duel }).instructions[0];
 
     expect(ix.data).toEqual(globalDisc('cancel_duel'));
+    // `config` is the FIRST account of CancelDuel in lib.rs: cancel_duel
+    // releases protocol_duel_exposure when a 1v1vP is cancelled. This test
+    // still asserted the old three-account list, so the drift between the
+    // program and the builder shipped as a bare wallet "Unexpected error"
+    // on every cancel instead of failing here.
     assertKeys(ix.keys, [
+      { key: lynx.configPda(programId), signer: false, writable: true },
       { key: creator, signer: true, writable: true },
       { key: duel, signer: false, writable: true },
       { key: lynx.duelVaultPda(duel, programId), signer: false, writable: true },

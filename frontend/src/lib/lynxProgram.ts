@@ -103,6 +103,42 @@ const IX = {
 };
 
 export type DuelType = 'OneVOne' | 'OneVOneVProtocol';
+
+/**
+ * Maps the UI duel type to the on-chain enum. The create-duel modal sends
+ * '1v1' / '1v1vP'; this mapping used to recognise only 'protocol' /
+ * 'OneVOneVProtocol', so every three-way 1v1vP duel was created on-chain as a
+ * plain OneVOne.
+ */
+export function toOnChainDuelType(type?: string): DuelType {
+  return type === '1v1vP' || type === 'protocol' || type === 'OneVOneVProtocol'
+    ? 'OneVOneVProtocol'
+    : 'OneVOne';
+}
+
+/**
+ * Side the rival takes when accepting an on-chain duel.
+ *
+ * In a plain 1v1 on a binary market there is only one possible side — the
+ * opposite of the creator's — so the duel card never asks for it and calls
+ * accept with no side at all. That used to disqualify the on-chain path (it
+ * required an explicit side) and send the accept to the backend's off-chain
+ * store, which has never heard of on-chain duels: "Duel not found".
+ *
+ * A three-way (1v1vP) duel genuinely needs the rival's choice between the two
+ * remaining positions, so it returns null there unless one was chosen.
+ */
+export function rivalOutcomeForDuel(
+  creatorOutcome: OnChainOutcome,
+  duelType: DuelType | undefined,
+  chosen?: OnChainOutcome
+): OnChainOutcome | null {
+  if (chosen) return chosen;
+  if (duelType === 'OneVOneVProtocol') return null;
+  if (creatorOutcome === 'Yes') return 'No';
+  if (creatorOutcome === 'No') return 'Yes';
+  return null;
+}
 // Matches the DuelType enum order in state.rs (OneVOne = 0, OneVOneVProtocol = 1),
 // which is how Anchor serializes a fieldless enum.
 function duelTypeByte(duelType: DuelType): number {
@@ -1036,9 +1072,14 @@ export function buildCancelDuelTx(params: {
   const { creator, duel } = params;
   const programId = getProgramId();
   const duelVault = duelVaultPda(duel, programId);
+  // Account order MUST match CancelDuel in lib.rs. `config` became the first
+  // account when cancel_duel started releasing protocol_duel_exposure for a
+  // cancelled 1v1vP; without it every cancel failed before even reaching the
+  // program, and the wallet reported a bare "Unexpected error".
   const ix = new TransactionInstruction({
     programId,
     keys: [
+      { pubkey: configPda(programId), isSigner: false, isWritable: true },
       { pubkey: creator, isSigner: true, isWritable: true },
       { pubkey: duel, isSigner: false, isWritable: true },
       { pubkey: duelVault, isSigner: false, isWritable: true },

@@ -28,6 +28,8 @@ export interface AppEvents {
   'market:updated': unknown;
   'duel:created': unknown;
   'duel:accepted': unknown;
+  // Any other change to a duel (cancelled, settled) — a pure refresh signal.
+  'duel:updated': unknown;
   'orderbook:updated': unknown;
   'portfolio:updated': unknown;
   'portfolio:updated:private': unknown;
