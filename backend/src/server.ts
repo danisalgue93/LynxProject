@@ -543,6 +543,19 @@ const authRateLimit = createSimpleRateLimit({ windowMs: 15 * 60 * 1000, max: 10 
 const maybeAuthRateLimit = process.env.NODE_ENV === 'test'
   ? (_req: express.Request, _res: express.Response, next: express.NextFunction) => next()
   : authRateLimit;
+// Session upkeep (/auth/refresh, /auth/logout) gets its own, much larger
+// budget. It used to share authRateLimit's 10-per-15-min with the credential
+// routes, but the frontend calls /auth/refresh on its own — on every page load
+// and whenever the 15-minute access token expires — so ordinary browsing used
+// up the whole login budget. The refresh then came back 429, the frontend read
+// that as "session gone" and logged the user out, and the next login attempt hit
+// the same exhausted budget ("Too many requests"). Refresh is authenticated by
+// an httpOnly cookie, not a guessable credential, so it needs no brute-force
+// limit of its own — this cap only stops a client from hammering it.
+const sessionRateLimit = createSimpleRateLimit({ windowMs: 15 * 60 * 1000, max: 120 });
+const maybeSessionRateLimit = process.env.NODE_ENV === 'test'
+  ? (_req: express.Request, _res: express.Response, next: express.NextFunction) => next()
+  : sessionRateLimit;
 const passwordSchema = process.env.NODE_ENV === 'test'
   ? z.string().min(8, 'Minimum 8 characters')
   : z.string()
@@ -1538,7 +1551,7 @@ app.post('/auth/wallet-login', maybeAuthRateLimit, asyncRoute(async (req, res) =
   });
 }));
 
-app.post('/auth/refresh', maybeAuthRateLimit, asyncRoute(async (req, res) => {
+app.post('/auth/refresh', maybeSessionRateLimit, asyncRoute(async (req, res) => {
   const refreshToken = getCookie(req, REFRESH_COOKIE_NAME);
   if (!refreshToken) {
     return res.status(401).json({ error: 'Missing refresh token' });
@@ -1565,7 +1578,7 @@ app.post('/auth/refresh', maybeAuthRateLimit, asyncRoute(async (req, res) => {
   });
 }));
 
-app.post('/auth/logout', maybeAuthRateLimit, asyncRoute(async (req, res) => {
+app.post('/auth/logout', maybeSessionRateLimit, asyncRoute(async (req, res) => {
   // BE-14: Blacklist the refresh token so it cannot be reused
   const refreshToken = getCookie(req, REFRESH_COOKIE_NAME);
   if (refreshToken) {

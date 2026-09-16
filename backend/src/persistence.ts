@@ -796,11 +796,19 @@ export function createPersistence(): Persistence {
             }
           }
           if (newLedger.length > 0) {
-            await tx.ledgerEntry.createMany({ data: newLedger.map(e => { const { type: _t, ...rest } = e as any; return rest; }), skipDuplicates: true });
+            // `type` is a required column (LedgerType enum). It used to be
+            // stripped here, which made every insert fail with "Argument `type`
+            // is missing" — and since this runs inside the single save
+            // transaction, one ledger entry blocked ALL persistence and surfaced
+            // as a 500 on the request that created it (e.g. /api/ledger/approve).
+            // Every type the store emits exists in the database enum (see
+            // migration 20260705000000_ledger_entry_type_enum); the cast only
+            // covers the TS union still listing TRADE/SETTLEMENT, which the
+            // generated client enum lacks and the store never emits.
+            await tx.ledgerEntry.createMany({ data: newLedger as any, skipDuplicates: true });
           }
           for (const e of existingLedger) {
-            const { type: _et, ...ledgerData } = e as any;
-            await tx.ledgerEntry.upsert({ where: { id: e.id }, create: ledgerData, update: ledgerData });
+            await tx.ledgerEntry.upsert({ where: { id: e.id }, create: e as any, update: e as any });
           }
         }
 
