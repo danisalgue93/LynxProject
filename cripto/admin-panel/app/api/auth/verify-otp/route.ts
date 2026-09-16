@@ -21,18 +21,18 @@ export async function POST(req: NextRequest) {
   const key = clientKey(req);
   if (!rateLimit(`otp:${key}`, 8, 15 * 60 * 1000)) {
     notifyRateLimitHit('otp', key, 15 * 60 * 1000);
-    return NextResponse.json({ error: 'Too many attempts' }, { status: 429 });
+    return NextResponse.json({ error: 'Demasiados intentos. Espera 15 minutos y vuelve a probar.' }, { status: 429 });
   }
 
   let body;
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    return NextResponse.json({ error: 'Petición mal formada' }, { status: 400 });
   }
   const { otp } = body;
   if (typeof otp !== 'string') {
-    return NextResponse.json({ error: 'Invalid code' }, { status: 401 });
+    return NextResponse.json({ error: 'Código incorrecto o caducado' }, { status: 401 });
   }
 
   if (!isTotpConfigured()) {
@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         error:
-          'This panel has no second factor configured. Set ADMIN_TOTP_SECRET (see .env.example) before logging in.',
+          'Este panel no tiene configurado el código de verificación. Define ADMIN_TOTP_SECRET (mira .env.example) antes de entrar.',
       },
       { status: 500 }
     );
@@ -59,14 +59,14 @@ export async function POST(req: NextRequest) {
   if (!preAuthOk) {
     await preAuthSession.destroy();
     auditLog('login.failed', { key, factor: 'totp', reason: 'missing_or_expired_password_factor' });
-    return NextResponse.json({ error: 'Password step required first' }, { status: 401 });
+    return NextResponse.json({ error: 'Primero tienes que escribir la contraseña (o ha caducado: vuelve a empezar).' }, { status: 401 });
   }
 
   // Consumes the matching counter, so a captured code cannot be replayed within
   // its remaining validity window (see verifyTotp).
   if (!verifyTotp(process.env.ADMIN_TOTP_SECRET!, otp)) {
     auditLog('login.failed', { key, factor: 'totp' });
-    return NextResponse.json({ error: 'Invalid code' }, { status: 401 });
+    return NextResponse.json({ error: 'Código incorrecto o caducado' }, { status: 401 });
   }
 
   // AP-10: rotate the session on login — destroy any existing one first so a

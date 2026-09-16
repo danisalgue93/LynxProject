@@ -181,8 +181,33 @@ export function getConnection() {
 // multisig) debe tener su propia ADMIN_KEYPAIR_BS58 distinta: nunca compartir
 // la misma clave entre los dos admins, o el multisig 2-de-2 deja de aportar
 // nada frente a un unico punto de fallo.
+//
+// Acepta la clave en los dos formatos habituales de Solana: base58 (como la
+// exporta Phantom) o el array JSON de un fichero .json de la CLI ([12,34,...]).
+// Antes solo aceptaba base58 y, con cualquier otra cosa, fallaba con un
+// "Non-base58 character" en inglés y sin decir qué variable era la culpable.
 export function getAdminKeypair() {
-  return Keypair.fromSecretKey(bs58.decode(assertEnv('ADMIN_KEYPAIR_BS58')));
+  const raw = assertEnv('ADMIN_KEYPAIR_BS58').trim().replace(/^["']|["']$/g, '');
+  let secret: Uint8Array;
+  try {
+    secret = raw.startsWith('[') ? Uint8Array.from(JSON.parse(raw)) : bs58.decode(raw);
+  } catch {
+    throw new Error(
+      'La clave ADMIN_KEYPAIR_BS58 del panel no tiene un formato válido: tiene que ser una clave privada ' +
+      'en base58 (como la exporta Phantom) o el contenido de un fichero .json de Solana ([12,34,...]).'
+    );
+  }
+  if (secret.length !== 64) {
+    throw new Error(
+      `La clave ADMIN_KEYPAIR_BS58 del panel ocupa ${secret.length} bytes y tiene que ocupar 64: ` +
+      'no es una clave privada completa (¿has pegado la dirección pública en lugar de la clave privada?).'
+    );
+  }
+  try {
+    return Keypair.fromSecretKey(secret);
+  } catch {
+    throw new Error('La clave ADMIN_KEYPAIR_BS58 del panel no es una clave privada de Solana válida.');
+  }
 }
 
 /**
@@ -206,7 +231,7 @@ export async function fetchProposal(proposalPubkey: string): Promise<GovernanceP
   const connection = getConnection();
   const pubkey = new PublicKey(proposalPubkey);
   const info = await connection.getAccountInfo(pubkey);
-  if (!info) throw new Error('Proposal account not found on-chain');
+  if (!info) throw new Error('No se encuentra la propuesta en la cadena');
   return decodeProposal(pubkey, info.data);
 }
 
@@ -459,6 +484,43 @@ function mockMarkets(): AdminMarket[] {
   ];
 }
 
+// El nodo público de Solana (api.devnet.solana.com) limita mucho las llamadas
+// getProgramAccounts por IP: con varias recargas seguidas del panel (y el
+// indexador del servidor usando el mismo nodo) responde 429 y el panel se
+// quedaba sin mercados. Se guarda el último resultado unos segundos y, si el
+// nodo nos limita, se devuelve el último bueno en vez de fallar.
+const GPA_CACHE_MS = 30_000;
+type ProgramAccount = { pubkey: PublicKey; account: { data: Buffer } };
+const gpaCache = new Map<string, { at: number; accounts: readonly ProgramAccount[] }>();
+
+/** Vacía la caché: se llama tras cada acción para que el panel vea el cambio al momento. */
+export function invalidateProgramAccountsCache() {
+  gpaCache.clear();
+}
+
+async function getProgramAccountsCached(connection: Connection, programId: PublicKey, discriminator: Buffer) {
+  const key = programId.toBase58() + ':' + discriminator.toString('hex');
+  const hit = gpaCache.get(key);
+  if (hit && Date.now() - hit.at < GPA_CACHE_MS) return hit.accounts;
+  try {
+    const accounts: readonly ProgramAccount[] = await connection.getProgramAccounts(programId, {
+      filters: [{ memcmp: { offset: 0, bytes: discriminator.toString('base64'), encoding: 'base64' } }],
+    });
+    gpaCache.set(key, { at: Date.now(), accounts });
+    return accounts;
+  } catch (err) {
+    if (hit) return hit.accounts; // mejor los datos de hace un momento que ninguno
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('429')) {
+      throw new Error(
+        'El nodo público de Solana está limitando las peticiones (demasiadas seguidas). ' +
+        'Espera un minuto y pulsa «Actualizar».'
+      );
+    }
+    throw err;
+  }
+}
+
 // Ahora tambien devuelve mercados en PendingResolution, para que el panel
 // pueda mostrar "resultado propuesto por el oraculo, disputable hasta X" y no
 // solo los que ya llevan tiempo atascados en CutOff esperando al fallback admin.
@@ -469,13 +531,18 @@ export async function fetchPendingMarkets() {
 
   const connection = getConnection();
   const programId = getProgramId();
-  const accounts = await connection.getProgramAccounts(programId, {
-    filters: [{ memcmp: { offset: 0, bytes: DISCRIMINATORS.market.toString('base64') } }],
-  });
+  const accounts = await getProgramAccountsCached(connection, programId, DISCRIMINATORS.market);
 
   return accounts
     .map(({ pubkey, account }) => decodeMarket(pubkey, account.data))
-    .filter((market) => market.status === 'CutOff' || market.status === 'PendingResolution')
+    // The on-chain status only advances when somebody cranks the permissionless
+    // cut_off_market() — which nothing guarantees. A market whose betting closed
+    // can therefore still read Open/Active and would never show up here. Judge
+    // "closed" by the clock, exactly as the program does for every entry point.
+    .filter((market) =>
+      market.status === 'CutOff' ||
+      market.status === 'PendingResolution' ||
+      ((market.status === 'Open' || market.status === 'Active') && Math.floor(Date.now() / 1000) >= market.cutoffTs))
     .sort((a, b) => a.oracleDeadline - b.oracleDeadline);
 }
 
@@ -484,7 +551,7 @@ export async function fetchMultisig(): Promise<MultisigInfo> {
   const config = configPda();
   const ms = multisigPda(config);
   const info = await connection.getAccountInfo(ms);
-  if (!info) throw new Error('Multisig account not found. Run init_multisig first.');
+  if (!info) throw new Error('La firma múltiple del protocolo no existe en la cadena: primero hay que crearla (init_multisig).');
   return decodeMultisig(ms, info.data);
 }
 
@@ -508,9 +575,7 @@ export type ProposalForThisPanel = GovernanceProposalInfo & {
 export async function fetchOpenProposals(): Promise<ProposalForThisPanel[]> {
   const connection = getConnection();
   const programId = getProgramId();
-  const accounts = await connection.getProgramAccounts(programId, {
-    filters: [{ memcmp: { offset: 0, bytes: DISCRIMINATORS.proposal.toString('base64') } }],
-  });
+  const accounts = await getProgramAccountsCached(connection, programId, DISCRIMINATORS.proposal);
 
   const [msInfo, thisPanelSigner] = await Promise.all([
     fetchMultisig().catch(() => null),
@@ -527,11 +592,11 @@ export async function fetchOpenProposals(): Promise<ProposalForThisPanel[]> {
       const approvedByThisPanel = thisPanelSigner ? p.approvals.includes(thisPanelSigner) : false;
       const isSigner = !!thisPanelSigner && !!msInfo && msInfo.signers.includes(thisPanelSigner);
       let approveBlockedReason: string | undefined;
-      if (!thisPanelSigner) approveBlockedReason = 'This panel has no ADMIN_KEYPAIR_BS58 configured.';
-      else if (!isSigner) approveBlockedReason = 'This panel\'s key is not a signer of the multisig.';
+      if (!thisPanelSigner) approveBlockedReason = 'Este panel no tiene clave configurada (falta ADMIN_KEYPAIR_BS58).';
+      else if (!isSigner) approveBlockedReason = 'La clave de este panel no es firmante de la firma múltiple.';
       else if (approvedByThisPanel) {
         approveBlockedReason =
-          'Already approved by this panel\'s key — the OTHER admin must approve from their own panel.';
+          'Ya está aprobada con la clave de este panel: falta la aprobación del otro administrador desde su propio panel.';
       }
       return { ...p, approvedByThisPanel, canApproveHere: !approveBlockedReason, approveBlockedReason };
     });
@@ -560,7 +625,7 @@ export async function proposeResolveMarketAdmin(marketPubkey: string, result: Ou
     // the try/finally that normally wipes it is only entered further down, so
     // this validation path would otherwise leave the secret key in memory.
     try { wipeKeypair(proposer); } catch { /* best-effort memory wipe */ }
-    throw new Error('Multisig account not found. Run init_multisig first.');
+    throw new Error('La firma múltiple del protocolo no existe en la cadena: primero hay que crearla (init_multisig).');
   }
   const decodedMs = decodeMultisig(multisig, msInfo.data);
   const proposal = proposalPda(multisig, BigInt(decodedMs.proposalSeq), programId);
@@ -616,7 +681,7 @@ export async function approveProposal(proposalPubkey: string) {
     // AP-14: wipe on this early validation throw too (the try/finally below is
     // not reached), or the secret key stays resident in memory.
     try { wipeKeypair(signerKeypair); } catch { /* best-effort memory wipe */ }
-    throw new Error('This admin key is not a multisig signer');
+    throw new Error('La clave de este panel no es firmante de la firma múltiple');
   }
 
   // A 2-of-2 only means anything if the two signatures come from two different
@@ -633,14 +698,14 @@ export async function approveProposal(proposalPubkey: string) {
   if (onChainProposal.approvals.includes(signerPubkey)) {
     try { wipeKeypair(signerKeypair); } catch { /* best-effort memory wipe */ }
     throw new Error(
-      'This panel\'s admin key has already approved this proposal (it is most likely the proposer). ' +
-      'A 2-of-2 requires the OTHER admin to approve from THEIR panel, using THEIR ADMIN_KEYPAIR_BS58 on a ' +
-      'separate host. Never load both admin keys into one deployment: that would defeat the multisig.'
+      'La clave de este panel ya aprobó esta propuesta (seguramente porque la creó ella). ' +
+      'Con dos firmas obligatorias, la otra aprobación tiene que venir del otro administrador, desde su propio ' +
+      'panel y con su propia clave. Nunca cargues las dos claves en el mismo panel: anularía la firma múltiple.'
     );
   }
   if (onChainProposal.executed || onChainProposal.cancelled) {
     try { wipeKeypair(signerKeypair); } catch { /* best-effort memory wipe */ }
-    throw new Error('This proposal has already been executed or cancelled and can no longer be approved.');
+    throw new Error('Esta propuesta ya se ejecutó o se canceló y no se puede aprobar.');
   }
 
   const ix = new TransactionInstruction({
@@ -683,7 +748,7 @@ export async function executeResolveMarketAdmin(proposalPubkey: string, marketPu
   if (!configInfo) {
     // AP-14: wipe before this early throw (the try/finally below is not reached).
     try { wipeKeypair(payer); } catch { /* best-effort memory wipe */ }
-    throw new Error('Protocol config account not found');
+    throw new Error('No se encuentra la configuración del protocolo en la cadena');
   }
   const decodedConfig = decodeConfig(configInfo.data);
 
@@ -767,7 +832,7 @@ export async function finalizeResolution(marketPubkey: string) {
   if (!configInfo) {
     // AP-14: wipe before this early throw (the try/finally below is not reached).
     try { wipeKeypair(payer); } catch { /* best-effort memory wipe */ }
-    throw new Error('Protocol config account not found');
+    throw new Error('No se encuentra la configuración del protocolo en la cadena');
   }
   const decodedConfig = decodeConfig(configInfo.data);
 
@@ -790,6 +855,46 @@ export async function finalizeResolution(marketPubkey: string) {
   } finally {
     try { wipeKeypair(payer); } catch { /* best-effort memory wipe */ }
   }
+}
+
+// Clave pública por defecto de Solana (todo ceros): es el hueco vacío del
+// multisig y el programa la rechaza como firmante.
+const DEFAULT_PUBKEY = '11111111111111111111111111111111';
+
+/**
+ * Comprueba una configuración de firma múltiple ANTES de mandarla a la cadena,
+ * con las mismas reglas que init_multisig en lib.rs: no vacía, como mucho 5
+ * firmantes, umbral entre 1 y el nº de firmantes, direcciones válidas, sin la
+ * clave por defecto y sin repetidos. init_multisig solo se puede ejecutar una
+ * vez, así que un error tiene que detectarse aquí, no después.
+ * Devuelve null si todo está bien, o el motivo en español.
+ */
+export function validateMultisigSetup(signers: string[], threshold: number): string | null {
+  if (signers.length === 0) return 'Hace falta al menos un firmante.';
+  if (signers.length > 5) return 'Como máximo puede haber 5 firmantes.';
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > signers.length) {
+    return `El número de firmas necesarias tiene que estar entre 1 y ${signers.length}.`;
+  }
+  for (const s of signers) {
+    try {
+      new PublicKey(s);
+    } catch {
+      return `«${s}» no es una dirección de Solana válida.`;
+    }
+    if (s === DEFAULT_PUBKEY) return 'La dirección 1111…1111 no puede ser firmante.';
+  }
+  if (new Set(signers).size !== signers.length) {
+    return 'Hay direcciones repetidas: cada firmante tiene que ser distinto.';
+  }
+  return null;
+}
+
+/** Administrador actual del protocolo (config.admin): el único que puede crear la firma múltiple. */
+export async function fetchConfigAdmin(): Promise<string> {
+  const connection = getConnection();
+  const info = await connection.getAccountInfo(configPda());
+  if (!info) throw new Error('No se encuentra la configuración del protocolo en la cadena');
+  return decodeConfig(info.data).admin.toBase58();
 }
 
 // Bootstrap de una sola vez: crea el multisig 2-de-2 (o el M-de-N que se pase)

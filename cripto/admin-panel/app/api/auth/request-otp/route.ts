@@ -22,14 +22,14 @@ export async function POST(req: NextRequest) {
   const key = clientKey(req);
   if (!rateLimit(`password:${key}`, 5, 15 * 60 * 1000)) {
     notifyRateLimitHit('password', key, 15 * 60 * 1000);
-    return NextResponse.json({ error: 'Too many attempts' }, { status: 429 });
+    return NextResponse.json({ error: 'Demasiados intentos. Espera 15 minutos y vuelve a probar.' }, { status: 429 });
   }
 
   let body;
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    return NextResponse.json({ error: 'Petición mal formada' }, { status: 400 });
   }
   const { password } = body;
 
@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
 
   if (typeof password !== 'string' || !(await verifySecret(password, expected))) {
     auditLog('login.failed', { key, factor: 'password' });
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return NextResponse.json({ error: 'Contraseña incorrecta' }, { status: 401 });
   }
 
   // Fail here rather than after the password is accepted: an admin panel with no
@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         error:
-          'This panel has no second factor configured. Set ADMIN_TOTP_SECRET (see .env.example) before logging in.',
+          'Este panel no tiene configurado el código de verificación. Define ADMIN_TOTP_SECRET (mira .env.example) antes de entrar.',
       },
       { status: 500 }
     );

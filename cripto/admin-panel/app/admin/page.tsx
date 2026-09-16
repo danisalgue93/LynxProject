@@ -10,6 +10,8 @@ type Market = {
   oracleAuthority: string;
   currency: 'SOL' | 'LYNX';
   status: string;
+  cutoffTs: number;
+  resolveTs: number;
   oracleDeadline: number;
   poolTotal: string;
   yesTotal: string;
@@ -42,6 +44,21 @@ type Proposal = {
 
 type Outcome = 'Yes' | 'No' | 'Draw';
 
+// Etiquetas en español para lo que devuelve la cadena. Los valores internos
+// (Yes/No/Draw, Open/CutOff...) no cambian: solo cómo se muestran.
+const OUTCOME_ES: Record<string, string> = { Yes: 'SÍ', No: 'NO', Draw: 'EMPATE', Unresolved: 'Sin resultado' };
+// Palabra que hay que teclear para confirmar una propuesta. Debe coincidir con
+// la que comprueba app/api/resolve/route.ts.
+const CONFIRM_WORD: Record<Outcome, string> = { Yes: 'SI', No: 'NO', Draw: 'EMPATE' };
+const STATUS_ES: Record<string, string> = {
+  Open: 'Abierto',
+  Active: 'Activo',
+  CutOff: 'Apuestas cerradas',
+  PendingResolution: 'Resultado propuesto (en periodo de disputa)',
+  Resolved: 'Resuelto',
+  Expired: 'Caducado',
+};
+
 // Base units per whole token. SOL is 1e9 lamports; LYNX is 1e6 micro-LYNX
 // (mint decimals = 6). Was hardcoded to 10_000_000_000n (1e10), which displayed
 // every pool at 1/10th of its real size AND labelled LYNX markets as SOL — an
@@ -64,6 +81,10 @@ export default function AdminPage() {
   const [markets, setMarkets] = useState<Market[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [thisPanelSigner, setThisPanelSigner] = useState<string | null>(null);
+  const [multisigInitialized, setMultisigInitialized] = useState<boolean | null>(null);
+  // Formulario para crear la firma múltiple (solo se muestra mientras no exista).
+  const [msSigners, setMsSigners] = useState('');
+  const [msThreshold, setMsThreshold] = useState(2);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [signature, setSignature] = useState('');
@@ -89,13 +110,16 @@ export default function AdminPage() {
       }
       const marketsData = await marketsRes.json();
       const proposalsData = await proposalsRes.json();
-      if (!marketsRes.ok) throw new Error(marketsData.error || 'Failed to load markets');
-      if (!proposalsRes.ok) throw new Error(proposalsData.error || 'Failed to load proposals');
+      // Before the ok-checks: a failed chain read must not masquerade as
+      // "no ADMIN_KEYPAIR_BS58 configured".
+      setThisPanelSigner(proposalsData.thisPanelSigner ?? null);
+      setMultisigInitialized(proposalsData.multisigInitialized ?? null);
+      if (!marketsRes.ok) throw new Error(marketsData.error || 'No se pudieron cargar los mercados');
+      if (!proposalsRes.ok) throw new Error(proposalsData.error || 'No se pudieron cargar las propuestas');
       setMarkets(marketsData.markets);
       setProposals(proposalsData.proposals);
-      setThisPanelSigner(proposalsData.thisPanelSigner ?? null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      setError(err instanceof Error ? err.message : 'Error desconocido');
     } finally {
       setLoading(false);
     }
@@ -126,13 +150,16 @@ export default function AdminPage() {
 
   // CutOff markets that don't have an active governance proposal
   const cutOffMarkets = useMemo(
-    () => markets.filter(m => m.status === 'CutOff'),
+    // Also Open/Active markets past their cutoff: betting is closed (the program
+    // refuses entries), the on-chain status just was never cranked forward.
+    () => markets.filter(m => m.status === 'CutOff' || ((m.status === 'Open' || m.status === 'Active') && Math.floor(Date.now() / 1000) >= m.cutoffTs)),
     [markets]
   );
 
   async function proposeResolution(market: Market, result: Outcome) {
-    const confirmation = prompt(`Type PROPOSE ${result} to confirm`);
-    if (confirmation !== `PROPOSE ${result}`) return;
+    const word = `PROPONER ${CONFIRM_WORD[result]}`;
+    const confirmation = prompt(`Para confirmar, escribe exactamente: ${word}`);
+    if (confirmation !== word) return;
 
     setError('');
     setSignature('');
@@ -143,16 +170,16 @@ export default function AdminPage() {
         body: JSON.stringify({ action: 'propose', marketPubkey: market.pubkey, result, confirmation }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Propose failed');
+      if (!response.ok) throw new Error(data.error || 'No se pudo crear la propuesta');
       setSignature(data.signature);
       await loadData();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      setError(err instanceof Error ? err.message : 'Error desconocido');
     }
   }
 
   async function approveProposalAction(proposal: Proposal) {
-    if (!confirm(`Approve proposal ${proposal.pubkey.slice(0, 8)}...?`)) return;
+    if (!confirm(`¿Aprobar la propuesta ${proposal.pubkey.slice(0, 8)}...?`)) return;
 
     setError('');
     setSignature('');
@@ -163,17 +190,17 @@ export default function AdminPage() {
         body: JSON.stringify({ action: 'approve', proposalPubkey: proposal.pubkey }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Approve failed');
+      if (!response.ok) throw new Error(data.error || 'No se pudo aprobar');
       setSignature(data.signature);
       await loadData();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      setError(err instanceof Error ? err.message : 'Error desconocido');
     }
   }
 
   async function executeProposal(proposal: Proposal) {
     if (!proposal.actionMarket) return;
-    if (!confirm(`Execute proposal ${proposal.pubkey.slice(0, 8)}...? This will move funds.`)) return;
+    if (!confirm(`¿Ejecutar la propuesta ${proposal.pubkey.slice(0, 8)}...? Esto moverá fondos.`)) return;
 
     setError('');
     setSignature('');
@@ -184,17 +211,17 @@ export default function AdminPage() {
         body: JSON.stringify({ action: 'execute', proposalPubkey: proposal.pubkey, marketPubkey: proposal.actionMarket }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Execute failed');
+      if (!response.ok) throw new Error(data.error || 'No se pudo ejecutar');
       setSignature(data.signature);
       await loadData();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      setError(err instanceof Error ? err.message : 'Error desconocido');
     }
   }
 
   async function disputeMarket(market: Market) {
-    const confirmation = prompt('Type DISPUTE to confirm');
-    if (confirmation !== 'DISPUTE') return;
+    const confirmation = prompt('Para confirmar, escribe exactamente: DISPUTAR');
+    if (confirmation !== 'DISPUTAR') return;
 
     setError('');
     setSignature('');
@@ -205,16 +232,16 @@ export default function AdminPage() {
         body: JSON.stringify({ action: 'dispute', marketPubkey: market.pubkey, confirmation }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Dispute failed');
+      if (!response.ok) throw new Error(data.error || 'No se pudo disputar');
       setSignature(data.signature);
       await loadData();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      setError(err instanceof Error ? err.message : 'Error desconocido');
     }
   }
 
   async function finalizeMarket(market: Market) {
-    if (!confirm(`Finalize resolution for ${market.title}? The dispute window has passed.`)) return;
+    if (!confirm(`¿Cerrar definitivamente la resolución de «${market.title}»? El periodo de disputa ya ha terminado.`)) return;
 
     setError('');
     setSignature('');
@@ -225,11 +252,43 @@ export default function AdminPage() {
         body: JSON.stringify({ action: 'finalize', marketPubkey: market.pubkey }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Finalize failed');
+      if (!response.ok) throw new Error(data.error || 'No se pudo finalizar');
       setSignature(data.signature);
       await loadData();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      setError(err instanceof Error ? err.message : 'Error desconocido');
+    }
+  }
+
+  // Propone la clave de este panel como primer firmante.
+  useEffect(() => {
+    if (thisPanelSigner && !msSigners) setMsSigners(thisPanelSigner);
+  }, [thisPanelSigner, msSigners]);
+
+  async function createMultisig() {
+    const signers = msSigners.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+    const word = 'CREAR FIRMA MULTIPLE';
+    const confirmation = prompt(
+      `Vas a crear la firma múltiple con ${signers.length} firmante(s) y ${msThreshold} firma(s) necesarias.\n` +
+      'Solo se puede hacer UNA vez: revisa bien las direcciones.\n\n' +
+      `Para confirmar, escribe exactamente: ${word}`
+    );
+    if (confirmation !== word) return;
+
+    setError('');
+    setSignature('');
+    try {
+      const response = await fetch('/api/resolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'init-multisig', signers, threshold: msThreshold, confirmation }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'No se pudo crear la firma múltiple');
+      setSignature(data.signature);
+      await loadData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error desconocido');
     }
   }
 
@@ -245,14 +304,14 @@ export default function AdminPage() {
       <section className="panel">
         <header style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'center' }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: 28 }}>Governance Admin</h1>
+            <h1 style={{ margin: 0, fontSize: 28 }}>Panel de gobierno</h1>
             <p className="muted" style={{ marginTop: 6 }}>
-              Propose, approve, execute, dispute, and finalize market resolutions via multisig governance.
+              Propón, aprueba, ejecuta, disputa y cierra la resolución de los mercados mediante la firma múltiple del protocolo.
             </p>
           </div>
           <div style={{ display: 'flex', gap: 10 }}>
-            <button onClick={loadData} style={secondaryButtonStyle}>Refresh</button>
-            <button onClick={logout} style={secondaryButtonStyle}>Logout</button>
+            <button onClick={loadData} style={secondaryButtonStyle}>Actualizar</button>
+            <button onClick={logout} style={secondaryButtonStyle}>Cerrar sesión</button>
           </div>
         </header>
 
@@ -261,17 +320,60 @@ export default function AdminPage() {
             proposal is approvable on one panel and not the other. */}
         <div className="card" style={{ padding: 12, marginTop: 22 }}>
           <span className="muted" style={{ fontSize: 12 }}>
-            This panel signs as:{' '}
+            Este panel firma con la clave:{' '}
             <strong style={{ wordBreak: 'break-all' }}>
-              {thisPanelSigner ?? 'no ADMIN_KEYPAIR_BS58 configured'}
+              {thisPanelSigner ?? 'ninguna (falta ADMIN_KEYPAIR_BS58)'}
             </strong>
-            {' — '}the other multisig admin must approve from their own deployment.
+            {' — '}si la firma múltiple exige dos firmas, el otro administrador tiene que aprobar desde su propio panel.
           </span>
         </div>
+        {multisigInitialized === false && (
+          <div className="card" style={{ padding: 12, marginTop: 12, borderColor: '#ef4444' }}>
+            <strong className="danger">La firma múltiple del protocolo no está creada en la cadena.</strong>
+            <p className="muted" style={{ margin: '6px 0 0', fontSize: 13 }}>
+              No se puede resolver ningún mercado hasta crearla (instrucción init_multisig): la necesita
+              tanto la propuesta del oráculo como cualquier acción de este panel. Solo puede firmarla el
+              administrador del protocolo.
+            </p>
+            <div style={{ display: 'grid', gap: 10, marginTop: 14 }}>
+              <label>
+                <span className="muted" style={{ display: 'block', fontSize: 12, marginBottom: 6 }}>
+                  Direcciones de los firmantes, una por línea. La primera es la de este panel.
+                </span>
+                <textarea
+                  value={msSigners}
+                  onChange={(e) => setMsSigners(e.target.value)}
+                  rows={3}
+                  style={{ ...inputStyle, fontFamily: 'monospace', fontSize: 12 }}
+                />
+              </label>
+              <label>
+                <span className="muted" style={{ display: 'block', fontSize: 12, marginBottom: 6 }}>
+                  Firmas necesarias para aprobar una resolución
+                </span>
+                <select value={msThreshold} onChange={(e) => setMsThreshold(Number(e.target.value))} style={inputStyle}>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+              {msThreshold >= 2 && (
+                <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                  Con {msThreshold} firmas, cada resolución la propone un administrador y la tiene que aprobar
+                  otro distinto, desde su propio panel y con su propia clave. Un panel nunca puede aprobar lo que
+                  él mismo propuso.
+                </p>
+              )}
+              <button onClick={createMultisig} disabled={!thisPanelSigner} style={dangerButtonStyle}>
+                Crear firma múltiple
+              </button>
+            </div>
+          </div>
+        )}
 
         {signature && (
           <div className="card" style={{ padding: 16, marginTop: 22, borderColor: '#059669' }}>
-            <strong className="success">Transaction sent.</strong>
+            <strong className="success">Transacción enviada.</strong>
             <p style={{ marginBottom: 0, wordBreak: 'break-all' }}>{signature}</p>
           </div>
         )}
@@ -283,31 +385,38 @@ export default function AdminPage() {
         )}
 
         {loading ? (
-          <p className="muted" style={{ padding: 20 }}>Loading...</p>
+          <p className="muted" style={{ padding: 20 }}>Cargando...</p>
         ) : (
           <div style={{ display: 'grid', gap: 22, marginTop: 24 }}>
             {/* Section 1: Pending markets needing governance proposal */}
-            <Section title={`Pending Markets (${cutOffMarkets.length})`} subtitle="Markets in CutOff state. Propose a resolution once oracle timeout has passed.">
+            <Section title={`Mercados pendientes (${cutOffMarkets.length})`} subtitle="Mercados con las apuestas ya cerradas, aunque en la cadena sigan figurando como abiertos. Propón un resultado cuando haya vencido el plazo del oráculo.">
               {cutOffMarkets.length === 0 ? (
-                <p className="muted">No CutOff markets pending resolution.</p>
+                <p className="muted">No hay mercados cerrados pendientes de resolver.</p>
               ) : (
                 cutOffMarkets.map(market => (
                   <MarketRow key={market.pubkey} market={market} ready={isMarketReady(market)}>
                     <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                       <select id={`outcome-${market.pubkey}`} style={inputStyle}>
-                        <option value="Yes">YES</option>
+                        <option value="Yes">SÍ</option>
                         <option value="No">NO</option>
-                        <option value="Draw">DRAW</option>
+                        <option value="Draw">EMPATE</option>
                       </select>
                       <button
-                        disabled={!isMarketReady(market)}
+                        disabled={!isMarketReady(market) || multisigInitialized === false || !thisPanelSigner}
+                        title={
+                          multisigInitialized === false
+                            ? 'Primero hay que crear la firma múltiple del protocolo'
+                            : !thisPanelSigner
+                              ? 'Este panel no tiene una clave válida con la que firmar'
+                              : undefined
+                        }
                         onClick={() => {
                           const select = document.getElementById(`outcome-${market.pubkey}`) as HTMLSelectElement;
                           proposeResolution(market, select.value as Outcome);
                         }}
                         style={dangerButtonStyle}
                       >
-                        Propose Resolution
+                        Proponer resultado
                       </button>
                     </div>
                   </MarketRow>
@@ -317,20 +426,20 @@ export default function AdminPage() {
 
             {/* Section 2: Oracle-proposed markets (PendingResolution) - dispute or finalize */}
             {oracleProposedMarkets.length > 0 && (
-              <Section title={`Oracle Proposals (${oracleProposedMarkets.length})`} subtitle="Markets where the oracle proposed a result. Dispute within the window or finalize after it expires.">
+              <Section title={`Propuestas del oráculo (${oracleProposedMarkets.length})`} subtitle="Mercados en los que el oráculo ya propuso un resultado. Puedes disputarlo dentro del plazo o cerrarlo cuando el plazo termine.">
                 {oracleProposedMarkets.map(market => (
                   <MarketRow key={market.pubkey} market={market} ready>
                     <div style={{ marginTop: 8 }}>
                       <span className="success" style={{ fontWeight: 700, fontSize: 13 }}>
-                        Oracle proposed: {market.proposedResult}
+                        El oráculo propone: {OUTCOME_ES[market.proposedResult] ?? market.proposedResult}
                       </span>
                     </div>
                     <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                       <button onClick={() => disputeMarket(market)} style={dangerButtonStyle}>
-                        Dispute
+                        Disputar
                       </button>
                       <button onClick={() => finalizeMarket(market)} style={secondaryButtonStyle}>
-                        Finalize
+                        Finalizar
                       </button>
                     </div>
                   </MarketRow>
@@ -340,20 +449,20 @@ export default function AdminPage() {
 
             {/* Section 3: Open governance proposals - approve or dispute */}
             {openProposals.length > 0 && (
-              <Section title={`Open Proposals (${openProposals.length})`} subtitle="Governance proposals awaiting approval from the second admin signer.">
+              <Section title={`Propuestas abiertas (${openProposals.length})`} subtitle="Propuestas que esperan la aprobación de otro firmante.">
                 {openProposals.map(proposal => {
                   const linkedMarket = markets.find(m => m.pubkey === proposal.actionMarket);
                   return (
                     <div key={proposal.pubkey} className="card" style={{ padding: 18, marginBottom: 8 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                        <strong>{linkedMarket ? linkedMarket.title : 'Unknown market'}</strong>
+                        <strong>{linkedMarket ? linkedMarket.title : 'Mercado desconocido'}</strong>
                         <span className="muted" style={{ fontSize: 12 }}>
-                          {proposal.approvalCount} approval{proposal.approvalCount !== 1 ? 's' : ''}
+                          {proposal.approvalCount} {proposal.approvalCount !== 1 ? 'aprobaciones' : 'aprobación'}
                         </span>
                       </div>
                       <p className="muted" style={{ margin: '8px 0 0', fontSize: 13 }}>
-                        Proposed: <strong>{proposal.actionResult}</strong> by {proposal.proposer.slice(0, 8)}...
-                        <br />Proposal: {proposal.pubkey}
+                        Resultado propuesto: <strong>{OUTCOME_ES[proposal.actionResult ?? ''] ?? proposal.actionResult}</strong> por {proposal.proposer.slice(0, 8)}...
+                        <br />Propuesta: {proposal.pubkey}
                       </p>
                       {/* A 2-of-2 needs two different keys on two different
                           hosts, so a proposal created here can never be approved
@@ -368,9 +477,9 @@ export default function AdminPage() {
                             cursor: proposal.canApproveHere ? 'pointer' : 'not-allowed',
                           }}
                           disabled={!proposal.canApproveHere}
-                          title={proposal.approveBlockedReason ?? 'Approve this proposal with this panel\'s key'}
+                          title={proposal.approveBlockedReason ?? 'Aprobar esta propuesta con la clave de este panel'}
                         >
-                          Approve
+                          Aprobar
                         </button>
                         {!proposal.canApproveHere && (
                           <span className="muted" style={{ fontSize: 12 }}>
@@ -389,22 +498,22 @@ export default function AdminPage() {
               const approvedProposals = openProposals.filter(p => p.thresholdReachedTs > 0);
               if (approvedProposals.length === 0) return null;
               return (
-                <Section title={`Ready to Execute (${approvedProposals.length})`} subtitle="Proposals that have reached the multisig threshold. Execute to move funds.">
+                <Section title={`Listas para ejecutar (${approvedProposals.length})`} subtitle="Propuestas que ya tienen todas las aprobaciones necesarias. Al ejecutarlas se mueven los fondos.">
                   {approvedProposals.map(proposal => {
                     const linkedMarket = markets.find(m => m.pubkey === proposal.actionMarket);
                     return (
                       <div key={proposal.pubkey} className="card" style={{ padding: 18, marginBottom: 8 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-                          <strong>{linkedMarket ? linkedMarket.title : 'Unknown market'}</strong>
-                          <span className="success">Threshold reached</span>
+                          <strong>{linkedMarket ? linkedMarket.title : 'Mercado desconocido'}</strong>
+                          <span className="success">Aprobaciones completas</span>
                         </div>
                         <p className="muted" style={{ margin: '8px 0 0', fontSize: 13 }}>
-                          Result: <strong>{proposal.actionResult}</strong>
-                          <br />Proposal: {proposal.pubkey}
+                          Resultado: <strong>{OUTCOME_ES[proposal.actionResult ?? ''] ?? proposal.actionResult}</strong>
+                          <br />Propuesta: {proposal.pubkey}
                         </p>
                         <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                           <button onClick={() => executeProposal(proposal)} style={dangerButtonStyle}>
-                            Execute
+                            Ejecutar
                           </button>
                         </div>
                       </div>
@@ -430,24 +539,32 @@ function Section({ title, subtitle, children }: { title: string; subtitle: strin
   );
 }
 
+function fmtTs(ts: number) {
+  // Hora local del navegador (en España, hora peninsular), no la hora universal.
+  return ts ? new Date(ts * 1000).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' }) : '-';
+}
+
 function MarketRow({ market, ready, children }: { market: Market; ready: boolean; children: React.ReactNode }) {
   return (
     <div className="card" style={{ padding: 18, marginBottom: 8 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
         <strong>{market.title}</strong>
-        <span className={ready ? 'success' : 'muted'}>{ready ? 'Ready' : 'Waiting oracle timeout'}</span>
+        <span className={ready ? 'success' : 'muted'}>{ready ? 'Listo para resolver' : 'Esperando el plazo del oráculo'}</span>
       </div>
       <p className="muted" style={{ margin: '8px 0 0', fontSize: 13 }}>
-        Market #{market.id} — {market.pubkey}
+        Mercado nº {market.id} — {market.pubkey}
+      </p>
+      <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>
+        Estado en la cadena: <strong>{STATUS_ES[market.status] ?? market.status}</strong> · cierre de apuestas {fmtTs(market.cutoffTs)} · hora de resolución {fmtTs(market.resolveTs)} · fin del plazo del oráculo {fmtTs(market.oracleDeadline)}
       </p>
       <div className="card" style={{ padding: 12, background: '#18181b', marginTop: 12 }}>
-        <Metric label="Pool" value={formatAmount(market.poolTotal, market.currency)} />
-        <Metric label="YES" value={formatAmount(market.yesTotal, market.currency)} />
+        <Metric label="Bote" value={formatAmount(market.poolTotal, market.currency)} />
+        <Metric label="SÍ" value={formatAmount(market.yesTotal, market.currency)} />
         <Metric label="NO" value={formatAmount(market.noTotal, market.currency)} />
       </div>
       {!ready && (
         <p className="danger" style={{ margin: '10px 0 0', fontSize: 13 }}>
-          Oracle timeout has not passed. Actions will be rejected by the server.
+          Todavía no ha vencido el plazo del oráculo: el servidor rechazará cualquier acción.
         </p>
       )}
       {children}

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { PublicKey } from '@solana/web3.js';
-import { decodeConfig, decodeMarket, decodeMultisig, decodeProposal } from './solana';
+import { decodeConfig, decodeMarket, decodeMultisig, decodeProposal, validateMultisigSetup } from './solana';
 
 /**
  * These decoders read raw account bytes written by the on-chain program, so a
@@ -244,5 +244,40 @@ describe('decodeProposal', () => {
   it('refuses to decode an unknown action variant rather than misaligning', () => {
     const { data } = buildProposal((w) => w.u8(99).u8(0));
     expect(() => decodeProposal(PublicKey.unique(), data)).toThrow(/Unknown GovernanceAction variant/);
+  });
+});
+
+// init_multisig solo se puede ejecutar una vez: si el panel dejara pasar una
+// configuración que el programa rechaza (o, peor, una que acepta pero deja la
+// gobernanza inservible), no habría forma de corregirla. Estas reglas deben
+// coincidir con las de lib.rs.
+describe('validateMultisigSetup (mismas reglas que init_multisig en la cadena)', () => {
+  const a = PublicKey.unique().toBase58();
+  const b = PublicKey.unique().toBase58();
+
+  it('acepta una configuración válida', () => {
+    expect(validateMultisigSetup([a, b], 2)).toBeNull();
+    expect(validateMultisigSetup([a], 1)).toBeNull();
+  });
+
+  it('rechaza una lista vacía', () => {
+    expect(validateMultisigSetup([], 1)).toMatch(/al menos un firmante/);
+  });
+
+  it('rechaza más de 5 firmantes', () => {
+    const six = Array.from({ length: 6 }, () => PublicKey.unique().toBase58());
+    expect(validateMultisigSetup(six, 1)).toMatch(/5 firmantes/);
+  });
+
+  it('rechaza un número de firmas fuera de rango', () => {
+    expect(validateMultisigSetup([a, b], 0)).toMatch(/entre 1 y 2/);
+    expect(validateMultisigSetup([a, b], 3)).toMatch(/entre 1 y 2/);
+    expect(validateMultisigSetup([a, b], 1.5)).toMatch(/entre 1 y 2/);
+  });
+
+  it('rechaza direcciones inválidas, la clave por defecto y los repetidos', () => {
+    expect(validateMultisigSetup(['no-es-una-direccion'], 1)).toMatch(/no es una dirección/);
+    expect(validateMultisigSetup(['11111111111111111111111111111111'], 1)).toMatch(/no puede ser firmante/);
+    expect(validateMultisigSetup([a, a], 1)).toMatch(/repetidas/);
   });
 });

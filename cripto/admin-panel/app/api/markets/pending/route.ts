@@ -18,6 +18,6 @@ export async function GET() {
     return NextResponse.json({ markets });
   } catch (err: unknown) {
     console.error('[markets/pending] failed to read chain:', err instanceof Error ? err.message : err);
-    return NextResponse.json({ error: 'Failed to read pending markets from the chain' }, { status: 502 });
+    return NextResponse.json({ error: 'No se pudieron leer los mercados pendientes de la cadena. ' + (err instanceof Error && err.message.startsWith('El nodo') ? err.message : '') }, { status: 502 });
   }
 }
