@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { AuthModal } from '@/src/components/auth/AuthModal';
 
 // ── external dependency mocks ────────────────────────────────────────────────
@@ -14,8 +14,19 @@ vi.mock('@solana/wallet-adapter-react-ui', () => ({
   useWalletModal: () => ({ setVisible: vi.fn() }),
 }));
 
+// Mutable so a test can simulate an already-connected wallet; reset to
+// "disconnected" before every test.
+const walletMock = vi.hoisted(() => ({
+  state: { connected: false, publicKey: null, signMessage: undefined } as {
+    connected: boolean;
+    publicKey: { toBase58: () => string } | null;
+    signMessage: ((message: Uint8Array) => Promise<Uint8Array>) | undefined;
+  },
+}));
+const authMock = vi.hoisted(() => ({ loginWithWallet: vi.fn() }));
+
 vi.mock('@solana/wallet-adapter-react', () => ({
-  useWallet: () => ({ connected: false, publicKey: null, signMessage: undefined }),
+  useWallet: () => walletMock.state,
 }));
 
 vi.mock('@/src/context/AuthContext', () => ({
@@ -26,7 +37,7 @@ vi.mock('@/src/context/AuthContext', () => ({
     requestPasswordReset: vi.fn(),
     resetPassword: vi.fn(),
     changePassword: vi.fn(),
-    loginWithWallet: vi.fn(),
+    loginWithWallet: authMock.loginWithWallet,
   }),
 }));
 
@@ -43,6 +54,8 @@ const baseProps = {
 describe('AuthModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    walletMock.state = { connected: false, publicKey: null, signMessage: undefined };
+    authMock.loginWithWallet.mockResolvedValue(undefined);
   });
 
   it('renders nothing when isOpen is false', () => {
@@ -112,5 +125,25 @@ describe('AuthModal', () => {
     render(<AuthModal {...baseProps} defaultMode="forgot" />);
     expect(screen.getByPlaceholderText('Email')).toBeInTheDocument();
     expect(screen.queryByPlaceholderText('Password')).not.toBeInTheDocument();
+  });
+
+  // Regression: with the wallet already connected, one click used to trigger
+  // both the button handler and the "sign once connected" effect — two
+  // signature prompts in the wallet and two /auth/wallet-login calls.
+  it('asks the wallet to sign only once when it is already connected', async () => {
+    const signMessage = vi.fn().mockResolvedValue(new Uint8Array(64));
+    walletMock.state = {
+      connected: true,
+      publicKey: { toBase58: () => 'So11111111111111111111111111111111111111112' },
+      signMessage,
+    };
+    render(<AuthModal {...baseProps} />);
+    fireEvent.click(screen.getByText('Sign in with wallet'));
+
+    await waitFor(() => expect(authMock.loginWithWallet).toHaveBeenCalled());
+    // Give any effect scheduled by the click a chance to run before counting.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(signMessage).toHaveBeenCalledTimes(1);
+    expect(authMock.loginWithWallet).toHaveBeenCalledTimes(1);
   });
 });

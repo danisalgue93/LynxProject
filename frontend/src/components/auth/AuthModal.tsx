@@ -113,9 +113,13 @@ export function AuthModal({ isOpen, onClose, defaultMode, prefilledToken = "", o
   };
 
   const handleWalletLogin = async () => {
-    setWalletLoginRequested(true);
     setError(null);
     if (!connected) {
+      // Wallet not connected yet: open the wallet picker and let the effect
+      // above sign ONCE as soon as it connects. Raising this flag while the
+      // wallet was already connected made that effect fire as well, on top of
+      // the direct sign below — two signature prompts and two logins per click.
+      setWalletLoginRequested(true);
       setVisible(true);
       return;
     }

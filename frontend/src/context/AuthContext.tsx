@@ -114,14 +114,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         method: 'POST',
         credentials: 'include',
       });
-      if (!response.ok) {
+      // Only a 401 means the refresh token is gone or invalid. A 429 (rate
+      // limit), a 5xx or a network blip says nothing about the session:
+      // treating those as "logged out" turned a busy server into a surprise
+      // logout. Keep the remembered user; the next API call refreshes again.
+      if (response.status === 401) {
         clearSession();
         return;
       }
+      if (!response.ok) return;
       const data = await response.json();
       applySession(data);
     } catch {
-      clearSession();
+      // Network error: same reasoning — not evidence the session is invalid.
     }
   }, [applySession, clearSession]);
 
