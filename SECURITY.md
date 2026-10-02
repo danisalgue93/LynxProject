@@ -245,7 +245,7 @@ Run this before every deployment:
 ```bash
 # 1. Check for hardcoded secrets
 grep -r "pk_test_\|sk_test_\|secret_\|CHANGE_ME" \
-  backend/src frontend/src cripto/admin-panel/src \
+  backend/src frontend/src \
   --exclude-dir=node_modules --exclude-dir=.next
 
 # 2. Run dependency audit

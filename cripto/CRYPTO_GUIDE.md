@@ -10,7 +10,6 @@ cripto/
 │       ├── state.rs         On-chain account structures
 │       ├── constants.rs     Protocol constants (fees, BPS, limits)
 │       └── error.rs         Custom error codes
-├── admin-panel/             Next.js admin UI (market resolution)
 ├── scripts/init_protocol.cjs  One-time protocol initialization
 ├── migrations/deploy.ts     Anchor migration (alternative init)
 └── Anchor.toml              Anchor workspace config

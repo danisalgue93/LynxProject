@@ -4,9 +4,9 @@
 
 - **Mercados de predicción y libro LYNX/SOL:** no-custodial. Los fondos viven en cuentas (PDAs) propiedad del programa Anchor desde el momento en que compras o pones una orden — nunca en una wallet de un operador. Tú firmas cada acción con tu propia wallet.
 - **Duelos, staking y DAO:** todavía **custodial**, gestionados por el backend (`backend/`) en un balance interno. Esto es una decisión de alcance temporal, no un descuido — ver `LAUNCH_DECISIONS.md` ("phase 5") para el plan de migración pendiente.
-- **Resolución de mercados on-chain:** modelo tipo oráculo-optimista — el oráculo propone, hay 24h de ventana de disputa, y un multisig de administradores (M-de-N, hoy 2-de-2) es el único fallback si el oráculo nunca responde. Ninguna clave única puede mover fondos de un mercado resuelto por su cuenta.
+- **Resolución de mercados on-chain:** la deciden a mano las dos wallets de la firma múltiple (2-de-2) desde la pestaña «Administración» de la web: una propone el resultado y la otra lo confirma o lo rechaza. Ninguna clave única puede resolver un mercado ni mover sus fondos por su cuenta.
 - **Créditos manuales de saldo (INTERNAL/CARD) y resolución de mercados legacy off-chain:** requieren aprobación de DOS administradores distintos (`backend/src/creditApprovals.ts`); ningún token de API compartido puede autorizarlos por sí solo.
-- **Panel de administración:** cada administrador del multisig corre su propia instancia, con su propia clave — nunca se comparte una misma clave entre dos personas.
+- **Administración:** cada wallet firmante tiene su propia contraseña y su propio autenticador, y firma con su propio Phantom — nunca se comparte una clave entre dos personas ni se guarda en un servidor.
 
 Si vas a integrar contra este proyecto (o auditarlo), asume el modelo de arriba tal cual está, no lo que "debería" ser un proyecto on-chain.
 
@@ -17,7 +17,6 @@ Si vas a integrar contra este proyecto (o auditarlo), asume el modelo de arriba 
 ```
 cripto/
 ├── programs/lynx_project/   Anchor smart contract (Rust)
-├── admin-panel/             Next.js emergency admin dashboard
 ├── migrations/              Protocol initialization scripts
 └── scripts/                 CLI helpers (init_protocol.cjs)
 ```
@@ -73,50 +72,28 @@ cripto/
 - Market IDs in PDA seeds prevent collision
 - `position_is_winner` enforced before SOL claim
 - `lynx_minted` flag prevents double-minting
-- Admin resolution only available after oracle timeout
+- Two-signature resolution: one multisig signer proposes, the other confirms (resolves at once) or rejects
 - Oracle resolution only available after `resolve_ts`
 
 ---
 
-## Admin Panel (`admin-panel`)
+## Administración (resolución de mercados)
 
-Emergency tool for manual market resolution when oracle fails.
+Ya no hay un panel aparte: las dos wallets firmantes de la firma múltiple ven la
+pestaña **Administración** dentro de la web.
 
-**Authentication:** password + Telegram OTP (two-factor).
+1. Cada wallet entra con **su** contraseña y **su** código de autenticador
+   (se dan de alta en el servidor con `npm run configurar-admin`, en `backend/`).
+2. Una wallet **propone** el resultado del mercado (`propose_action` con
+   `ResolveMarketAdmin`).
+3. La otra lo **confirma** (`approve_action` + `execute_resolve_market_admin` en la
+   misma transacción: el mercado queda resuelto al momento y el automatismo del
+   servidor paga a los ganadores) o lo **rechaza** (`cancel_proposal`: el mercado
+   vuelve a quedar pendiente).
 
-### Setup
-
-```bash
-cd cripto/admin-panel
-cp .env.example .env.local
-# Fill in .env.local with real values
-npm install
-npm run dev         # http://localhost:3001 only
-```
-
-### Production
-
-The admin panel should NEVER be exposed publicly. Run it:
-- On the same machine as your Solana validator/admin node
-- Behind a VPN or SSH tunnel
-- With `ADMIN_ALLOWED_HOSTS` set to specific hosts only
-- With `ADMIN_TRUST_PROXY_HEADERS=false`, unless a trusted proxy overwrites IP headers
-
-### Environment variables
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `RPC_URL` | ✅ | Solana RPC endpoint |
-| `PROGRAM_ID` | ✅ | Deployed program ID |
-| `ADMIN_KEYPAIR_BS58` | ✅ | Base58 admin secret key |
-| `ADMIN_PASSWORD` | ✅ | Admin login password (long, random) |
-| `SESSION_SECRET` | ✅ | Iron-session encryption key (32+ chars) |
-| `TELEGRAM_BOT_TOKEN` | ✅ | Telegram bot for OTP delivery |
-| `TELEGRAM_CHAT_ID` | ✅ | Your private Telegram chat ID |
-| `ADMIN_ALLOWED_HOSTS` | ✅ | Comma-separated allowed host:port values |
-| `ADMIN_TRUST_PROXY_HEADERS` | optional | `true` only behind a trusted proxy/tunnel that overwrites IP headers |
-| `ADMIN_DEV_MODE` | dev only | `true` to skip Telegram OTP |
-| `MOCK_MARKETS` | dev only | `true` to use mock market data |
+Todo se firma con Phantom: el servidor no guarda ninguna clave de administrador.
+Los mercados que crea la web tienen como oráculo la propia firma múltiple (una
+PDA, que no puede firmar), así que ninguna wallet puede resolverlos sola.
 
 ---
 
@@ -147,6 +124,7 @@ Or with the Anchor migration:
 LYNX_TREASURY=<treasury_pubkey> anchor migrate
 ```
 
-### 4 — Configure the admin panel
+### 4 — Register the admin wallets
 
-See `admin-panel/.env.example` and the Admin Panel section above.
+In `backend/`, run `npm run configurar-admin` once for each multisig signer wallet
+(see «Administración» above), then restart the backend.

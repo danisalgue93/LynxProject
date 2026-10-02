@@ -56,7 +56,7 @@ Status vocabulary, used precisely:
 | # | Decision | Status |
 |---|---|---|
 | 5.1 | Two distinct admins, two devices, two locations. Never two keys on one machine. | **DECISION** (human/physical). RUNBOOK §4 encodes the operational rule; the program rejects a second approval from the same key (`AlreadyApproved`). |
-| 5.2 | Admin panel never public: VPN / WireGuard / Tailscale / SSH tunnel only. | **YOURS** (infra). The panel is intentionally single-instance in-memory (documented AP-20), which is consistent with a private, non-scaled deployment. |
+| 5.2 | Admin panel never public: VPN / WireGuard / Tailscale / SSH tunnel only. | **SUPERSEDED (2026-09-30).** The separate panel was removed. Administration now lives in the web app: only the multisig signer wallets see it, each unlocks it with its own password + TOTP, and every action is signed with that wallet in Phantom. No admin key lives on any server. |
 | 5.3 | Primary 2FA: TOTP. Remove Telegram. | **DONE.** Committed 2026-07-17; the Telegram OTP path and its in-memory store are gone. 24 admin-panel tests pass. |
 
 ## 6. Keeper and bootstrap

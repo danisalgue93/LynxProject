@@ -192,16 +192,19 @@ To check migration status:
 docker compose logs migrate
 ```
 
-### Initialize admin panel session
+### Register the two admin wallets
 
-If using the embedded admin panel (cripto/admin-panel):
+Markets are resolved from the **Administración** tab of the web app, by the two
+multisig signer wallets (one proposes, the other confirms). On the server, give
+each wallet its own password and authenticator:
 
 ```bash
-# Admin panel is only accessible on 127.0.0.1:3001
-# Set initial admin session via SSH tunnel if needed:
-ssh -L 3001:127.0.0.1:3001 user@yourdomain.com
-# Then visit http://localhost:3001 in your browser
+cd backend
+npm run configurar-admin   # run once per admin wallet, then restart the backend
 ```
+
+The old separate admin panel (cripto/admin-panel) has been removed: no admin
+key lives on any server any more.
 
 ### Monitor errors
 

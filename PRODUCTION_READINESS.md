@@ -47,7 +47,7 @@
 | **JWT** | Access token: 15 min · Refresh token: 7 days · Silent rotation via `apiFetch` |
 | **Email** | Resend (required for verification + password reset in production). Falls back to dev-token when `RESEND_API_KEY` unset |
 | **Monitoring** | Sentry for backend and frontend errors |
-| **Blockchain** | Anchor smart contract on Solana. Web app signs / submits on-chain deposits; resolution via backend or admin panel |
+| **Blockchain** | Anchor smart contract on Solana. Web app signs / submits on-chain deposits; market results decided by the two multisig wallets from the web app's Administración tab (one proposes, the other confirms) |
 
 ---
 
@@ -99,5 +99,5 @@
 - [ ] TLS certificate obtained (`nginx/init-certs.sh`)
 - [ ] Anchor program deployed to mainnet and `PROGRAM_ID` / `LYNX_MINT` updated
 - [x] Anchor integration tests written and passing — 48 tests (`cargo test --workspace`, needs `SBF_OUT_DIR=cripto/target/deploy`), gated in CI
-- [ ] Admin panel deployed to private network or behind VPN
+- [ ] Both admin wallets registered on the backend with `npm run configurar-admin` (own password + authenticator each)
 - [ ] `ADMIN_KEYPAIR_BS58` rotated and stored in secrets manager

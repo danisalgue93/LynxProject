@@ -83,7 +83,6 @@ case "$ACTION" in
     echo "Service URLs:"
     echo "  Frontend:  http://localhost or https://yourdomain.com"
     echo "  Backend:   http://localhost:4000"
-    echo "  Admin:     http://localhost:3001 (127.0.0.1 only)"
     echo ""
     echo "Useful commands:"
     echo "  View logs:     docker compose logs -f"

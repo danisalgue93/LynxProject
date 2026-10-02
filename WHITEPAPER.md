@@ -130,6 +130,13 @@ Esta distribución es independiente del reparto del SOL del evento.
 
 El SOL del evento se reparte mediante el sistema 90/5/5, mientras que los LYNX minteados se distribuyen mediante el sistema 30/60/10.
 
+Resolución y pago:
+
+- Cuando termina el evento, el resultado lo deciden a mano las dos wallets administradoras desde la sección «Administración» de la web: una lo propone y la otra lo confirma (o lo rechaza). Ninguna puede resolver un mercado sola.
+- En esa misma operación se reparte el bote: el 90 % para los ganadores y el 10 % restante entre stakers (5 %) y treasury (5 %). No hay periodo de espera ni de disputa.
+- Los ganadores reciben su premio en SOL automáticamente, sin tener que reclamarlo, y todos los participantes (ganen o pierdan) reciben su parte de los LYNX minteados.
+- Si el servicio automático estuviera parado, cada usuario puede cobrar igualmente desde la web con el botón «Cobrar».
+
 ---
 
 📈 PASO 5 — ORDER BOOK DE LYNX
@@ -303,7 +310,7 @@ Flujo exacto:
 4. El protocolo ocupa automáticamente la tercera posición, la única que queda libre, aportando LYNX.
 5. Al resolverse el mercado se liquida el duelo.
 
-Si nadie acepta el duelo antes de que el mercado se resuelva, el creador recupera íntegramente su SOL.
+Si nadie acepta el duelo antes de que cierren las apuestas del mercado, el creador recupera íntegramente su SOL de forma automática: el protocolo se lo devuelve sin que tenga que hacer nada.
 
 De esta forma, el protocolo pasa a participar directamente en el resultado del evento.
 

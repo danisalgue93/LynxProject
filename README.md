@@ -19,7 +19,6 @@ lynx/
 ├── frontend/         React + Vite SPA (TypeScript)
 ├── cripto/
 │   ├── programs/     Anchor smart contract (Rust / Solana)
-│   ├── admin-panel/  Emergency market resolution panel (Next.js)
 │   └── scripts/      Deployment & initialization scripts
 ├── nginx/
 │   ├── nginx.conf    Production reverse proxy (TLS, gzip, rate limiting)
@@ -52,13 +51,17 @@ npm install
 npm run dev               # http://localhost:3000
 ```
 
-### Admin Panel (optional)
+### Administración (resolving markets)
+There is no separate admin app: the two multisig signer wallets see an
+**Administración** tab inside the web app. Each wallet unlocks it with its own
+password + authenticator code, which you register on the server once per wallet:
 ```bash
-cd cripto/admin-panel
-cp .env.example .env.local  # fill in all secrets
-npm install
-npm run dev               # http://localhost:3001 (127.0.0.1 only)
+cd backend
+npm run configurar-admin  # asks for the wallet, a password, and shows the authenticator QR
 ```
+One wallet proposes a market's result and the other confirms it (the market is
+resolved at once and the keeper pays the winners) or rejects it. Both sign with
+Phantom; the server holds no admin key.
 
 ---
 
@@ -144,8 +147,10 @@ Sign up at [resend.com](https://resend.com). Set `RESEND_API_KEY`, `EMAIL_FROM`,
 ### Error Monitoring (Sentry)
 Create two projects at [sentry.io](https://sentry.io) (Node.js + React). Set `SENTRY_DSN` and `VITE_SENTRY_DSN`.
 
-### Admin Panel
-See `cripto/admin-panel/README.md`. Never expose publicly — run behind VPN or localhost tunnel only.
+### Administración
+Market results are decided inside the web app by the two multisig wallets (see
+"Administración" above). Register each wallet's password + authenticator with
+`npm run configurar-admin` in `backend/`; the server never holds an admin key.
 
 ---
 
@@ -160,7 +165,7 @@ See `cripto/admin-panel/README.md`. Never expose publicly — run behind VPN or 
 | Zod validation on every endpoint | ✅ |
 | bcrypt password hashing (10 rounds) | ✅ |
 | On-chain deposit verification | ✅ |
-| Admin panel: password + Telegram OTP + on-chain timeout | ✅ |
+| Market resolution: 2-of-2 multisig signatures (Phantom) + per-wallet password and TOTP | ✅ |
 | All Anchor math uses checked arithmetic | ✅ |
 | HTTPS TLS 1.2+, OCSP stapling, HSTS preload | ✅ |
 
