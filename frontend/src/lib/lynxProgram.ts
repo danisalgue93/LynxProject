@@ -100,6 +100,11 @@ const IX = {
   createDaoProposal: Buffer.from([112, 127, 42, 71, 195, 95, 60, 165]),
   castDaoVote: Buffer.from([129, 151, 210, 43, 50, 222, 234, 39]),
   finalizeDaoProposal: Buffer.from([76, 23, 122, 24, 113, 102, 12, 35]),
+  // Resolución a mano con dos firmas (sección «Administración»).
+  proposeAction: Buffer.from([49, 249, 251, 197, 25, 74, 36, 5]),
+  approveAction: Buffer.from([200, 117, 44, 13, 133, 139, 131, 36]),
+  cancelProposal: Buffer.from([106, 74, 128, 146, 19, 65, 39, 23]),
+  executeResolveMarketAdmin: Buffer.from([47, 108, 105, 191, 227, 174, 49, 38]),
 };
 
 export type DuelType = 'OneVOne' | 'OneVOneVProtocol';
@@ -292,6 +297,24 @@ export function stakePositionPda(owner: PublicKey, programId = getProgramId()) {
   return PublicKey.findProgramAddressSync([Buffer.from('stake'), owner.toBuffer()], programId)[0];
 }
 
+// Firma múltiple del protocolo: seeds = [b"multisig", config] (ver InitMultisig en lib.rs).
+export function multisigPda(programId = getProgramId()) {
+  return PublicKey.findProgramAddressSync([Buffer.from('multisig'), configPda(programId).toBuffer()], programId)[0];
+}
+
+// Propuesta de gobierno: seeds = [b"gov_proposal", multisig, proposal_seq] (ver ProposeAction).
+export function governanceProposalPda(proposalSeq: bigint, programId = getProgramId()) {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from('gov_proposal'), multisigPda(programId).toBuffer(), u64LE(proposalSeq)],
+    programId
+  )[0];
+}
+
+// TWAP del supply circulante: seeds = [b"supply_twap", config] (ver InitSupplyTwap).
+export function supplyTwapPda(programId = getProgramId()) {
+  return PublicKey.findProgramAddressSync([Buffer.from('supply_twap'), configPda(programId).toBuffer()], programId)[0];
+}
+
 // RewardsVault PDA: seeds = [b"rewards_vault"] (ver ClaimStakingRewards en lib.rs).
 export function rewardsVaultPda(programId = getProgramId()) {
   return PublicKey.findProgramAddressSync([Buffer.from('rewards_vault')], programId)[0];
@@ -434,9 +457,11 @@ function buildTx(instructions: TransactionInstruction[], feePayer: PublicKey): T
 // contra el RPC que esta cuenta Market existe, la posee el programa y su titulo
 // coincide, antes de indexarla (ver backend/src/chain.ts verifyOnChainMarketCreation).
 //
-// oracle_authority es quien podra proponer/resolver el resultado on-chain; para
-// mercados manuales ("manual:admin") es el propio admin. cutoff_ts/resolve_ts van
-// en SEGUNDOS unix (el programa los compara contra Clock).
+// oracle_authority es quien podria proponer/resolver el resultado on-chain por su
+// cuenta. Por defecto es la propia firma múltiple (una PDA, que no puede firmar):
+// así ninguna wallet puede resolver el mercado sola y solo se resuelve con las
+// dos firmas desde «Administración». cutoff_ts/resolve_ts van en SEGUNDOS unix
+// (el programa los compara contra Clock).
 export function buildCreateMarketTx(params: {
   admin: PublicKey;
   title: string;
@@ -444,7 +469,7 @@ export function buildCreateMarketTx(params: {
   isTernary: boolean;
   cutoffTs: number; // unix seconds
   resolveTs: number; // unix seconds
-  oracleAuthority?: PublicKey; // por defecto, el admin (oraculo manual)
+  oracleAuthority?: PublicKey; // por defecto, la firma múltiple (resolución con dos firmas)
 }): { tx: Transaction; marketId: bigint; marketPubkey: PublicKey } {
   const { admin, title, currency, isTernary, cutoffTs, resolveTs } = params;
   const trimmedTitle = title.trim();
@@ -453,7 +478,7 @@ export function buildCreateMarketTx(params: {
     throw new Error(`El titulo del mercado supera ${MARKET_TITLE_MAX} bytes.`);
   }
   const programId = getProgramId();
-  const oracleAuthority = params.oracleAuthority ?? admin;
+  const oracleAuthority = params.oracleAuthority ?? multisigPda(programId);
   const marketId = randomOrderId();
   const market = marketPda(marketId, programId);
   const config = configPda(programId);
@@ -477,6 +502,8 @@ export function buildCreateMarketTx(params: {
       { pubkey: vault, isSigner: false, isWritable: true },
       { pubkey: admin, isSigner: true, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      // La firma múltiple: oráculo del mercado y lista de quién más puede crearlo.
+      { pubkey: multisigPda(programId), isSigner: false, isWritable: false },
     ],
     data,
   });
@@ -709,8 +736,11 @@ export function buildClaimMarketSolTx(params: {
   const position = positionPda(market, claimant, outcome, programId);
   const ix = new TransactionInstruction({
     programId,
+    // Account order MUST match ClaimMarketSol in lib.rs. `market` is `mut` there
+    // (it records total_claimed so the dust sweep can tell when every winner has
+    // been paid); sending it read-only made every «Cobrar» on a SOL market fail.
     keys: [
-      { pubkey: market, isSigner: false, isWritable: false },
+      { pubkey: market, isSigner: false, isWritable: true },
       { pubkey: vault, isSigner: false, isWritable: true },
       { pubkey: position, isSigner: false, isWritable: true },
       { pubkey: claimant, isSigner: true, isWritable: true },
@@ -1178,4 +1208,104 @@ export function buildFinalizeDaoProposalTx(params: {
     data: IX.finalizeDaoProposal,
   });
   return buildTx([ix], payer);
+}
+
+// --- Resolución a mano con dos firmas (sección «Administración») ---
+//
+// 1. Un firmante de la firma múltiple PROPONE el resultado (propose_action con
+//    GovernanceAction::ResolveMarketAdmin). No mueve fondos.
+// 2. El otro lo CONFIRMA: approve_action + execute_resolve_market_admin en la
+//    MISMA transacción, así que el mercado queda resuelto al momento (o no pasa
+//    nada si algo falla). Después el automatismo del servidor paga a los ganadores.
+// 3. O lo RECHAZA (cancel_proposal): la propuesta se anula y el mercado vuelve a
+//    quedar pendiente. Quien propuso también puede retirarla así.
+
+// Índice de ResolveMarketAdmin en el enum GovernanceAction de state.rs.
+const RESOLVE_MARKET_ADMIN_VARIANT = 5;
+
+export function buildProposeMarketResultTx(params: {
+  proposer: PublicKey;
+  market: PublicKey;
+  result: OnChainOutcome;
+  // multisig.proposal_seq actual: fija la dirección de la propuesta nueva.
+  proposalSeq: bigint;
+}): { tx: Transaction; proposal: PublicKey } {
+  const { proposer, market, result, proposalSeq } = params;
+  const programId = getProgramId();
+  const proposal = governanceProposalPda(proposalSeq, programId);
+  const data = Buffer.concat([
+    IX.proposeAction,
+    Buffer.from([RESOLVE_MARKET_ADMIN_VARIANT]),
+    market.toBuffer(),
+    Buffer.from([outcomeByte(result)]),
+  ]);
+  const ix = new TransactionInstruction({
+    programId,
+    // El orden DEBE coincidir con ProposeAction en lib.rs.
+    keys: [
+      { pubkey: configPda(programId), isSigner: false, isWritable: true },
+      { pubkey: multisigPda(programId), isSigner: false, isWritable: true },
+      { pubkey: proposal, isSigner: false, isWritable: true },
+      { pubkey: proposer, isSigner: true, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+  return { tx: buildTx([ix], proposer), proposal };
+}
+
+export function buildConfirmMarketResultTx(params: {
+  signer: PublicKey;
+  proposal: PublicKey;
+  market: PublicKey;
+  treasury: PublicKey;
+}): Transaction {
+  const { signer, proposal, market, treasury } = params;
+  const programId = getProgramId();
+  const config = configPda(programId);
+  const multisig = multisigPda(programId);
+  const approve = new TransactionInstruction({
+    programId,
+    // El orden DEBE coincidir con ApproveAction en lib.rs.
+    keys: [
+      { pubkey: config, isSigner: false, isWritable: false },
+      { pubkey: multisig, isSigner: false, isWritable: false },
+      { pubkey: proposal, isSigner: false, isWritable: true },
+      { pubkey: signer, isSigner: true, isWritable: false },
+    ],
+    data: IX.approveAction,
+  });
+  const execute = new TransactionInstruction({
+    programId,
+    // El orden DEBE coincidir con ExecuteResolveMarketAdmin en lib.rs.
+    keys: [
+      { pubkey: config, isSigner: false, isWritable: true },
+      { pubkey: multisig, isSigner: false, isWritable: false },
+      { pubkey: proposal, isSigner: false, isWritable: true },
+      { pubkey: supplyTwapPda(programId), isSigner: false, isWritable: false },
+      { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: marketVaultPda(market, programId), isSigner: false, isWritable: true },
+      { pubkey: rewardsVaultPda(programId), isSigner: false, isWritable: true },
+      { pubkey: treasury, isSigner: false, isWritable: true },
+    ],
+    data: IX.executeResolveMarketAdmin,
+  });
+  return buildTx([approve, execute], signer);
+}
+
+export function buildRejectMarketResultTx(params: { signer: PublicKey; proposal: PublicKey }): Transaction {
+  const { signer, proposal } = params;
+  const programId = getProgramId();
+  const ix = new TransactionInstruction({
+    programId,
+    // El orden DEBE coincidir con CancelProposal en lib.rs.
+    keys: [
+      { pubkey: configPda(programId), isSigner: false, isWritable: false },
+      { pubkey: multisigPda(programId), isSigner: false, isWritable: false },
+      { pubkey: proposal, isSigner: false, isWritable: true },
+      { pubkey: signer, isSigner: true, isWritable: false },
+    ],
+    data: IX.cancelProposal,
+  });
+  return buildTx([ix], signer);
 }

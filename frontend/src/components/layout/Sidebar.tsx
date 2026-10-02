@@ -1,4 +1,4 @@
-import { LayoutGrid, Sword, BarChart3, Wallet, Vote, Info } from 'lucide-react';
+import { LayoutGrid, Sword, BarChart3, Wallet, Vote, Info, ShieldCheck } from 'lucide-react';
 import { cn } from '@/src/lib/utils';
 import { useTranslation } from 'react-i18next';
 
@@ -7,9 +7,11 @@ interface SidebarProps {
   setActiveTab: (tab: string) => void;
   isOpen: boolean;
   onClose: () => void;
+  // Solo las wallets firmantes de la firma múltiple ven «Administración».
+  showAdmin?: boolean;
 }
 
-export function Sidebar({ activeTab, setActiveTab, isOpen, onClose }: SidebarProps) {
+export function Sidebar({ activeTab, setActiveTab, isOpen, onClose, showAdmin = false }: SidebarProps) {
   const { t } = useTranslation();
 
   const menuItems = [
@@ -18,6 +20,7 @@ export function Sidebar({ activeTab, setActiveTab, isOpen, onClose }: SidebarPro
     { id: 'orderbook', label: t('nav.orderBook', 'Order Book'), icon: BarChart3 },
     { id: 'portfolio', label: t('nav.portfolio', 'Portfolio'), icon: Wallet },
     { id: 'governance', label: t('nav.dao', 'DAO / GOV'), icon: Vote },
+    ...(showAdmin ? [{ id: 'admin', label: t('nav.admin', 'Administration'), icon: ShieldCheck }] : []),
   ];
 
   const secondaryItems = [

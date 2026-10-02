@@ -27,28 +27,29 @@ export function CreateMarketModal({ onClose, onSubmit }: CreateMarketModalProps)
   const [category, setCategory] = useState('Sports');
   const [currency, setCurrency] = useState<'SOL' | 'LYNX'>('SOL');
   const [isTernary, setIsTernary] = useState(false);
-  const [oracleId, setOracleId] = useState('manual:admin');
+  // Todos los mercados los resuelven a mano las dos wallets administradoras desde
+  // «Administración» (el programa pone como oráculo la firma múltiple). El
+  // servidor tampoco usa este campo, así que no se pide en el formulario.
+  const oracleId = 'manual:admin';
   const [cutoffLocal, setCutoffLocal] = useState('');
-  const [resolveLocal, setResolveLocal] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const submit = async () => {
     setError('');
-    // Si no se especifica, el mercado caduca en 24h (antes era 1h, lo que provocaba
-    // que los mercados de prueba "desaparecieran" sin aviso al pasar una hora).
+    // Si no se especifica, las apuestas se cierran en 24 h (antes era 1 h, lo que
+    // provocaba que los mercados de prueba "desaparecieran" sin aviso).
     const cutoffAt = cutoffLocal ? new Date(cutoffLocal).getTime() : Date.now() + 24 * 60 * 60 * 1000;
-    const resolveAt = resolveLocal ? new Date(resolveLocal).getTime() : cutoffAt + 24 * 60 * 60 * 1000;
+    // Ya no se pide una fecha de resolución: el mercado se puede resolver en
+    // cuanto se cierran las apuestas. El programa sigue guardando una hora de
+    // resolución, que tiene que ser posterior al cierre: un segundo después.
+    const resolveAt = cutoffAt + 1000;
     if (!title.trim()) {
       setError(t('createMarket.errorTitleRequired', 'The event needs a title.'));
       return;
     }
     if (cutoffAt <= Date.now()) {
       setError(t('createMarket.errorCutoffPast', 'Cut-off date must be in the future.'));
-      return;
-    }
-    if (resolveAt <= cutoffAt) {
-      setError(t('createMarket.errorResolveAfterCutoff', 'Resolution date must be after cut-off date.'));
       return;
     }
     if (description.length > 2000) {
@@ -63,7 +64,7 @@ export function CreateMarketModal({ onClose, onSubmit }: CreateMarketModalProps)
         category: category.trim() || 'General',
         currency,
         isTernary,
-        oracleId: oracleId.trim() || 'manual:admin',
+        oracleId,
         cutoffAt,
         resolveAt,
       });
@@ -97,28 +98,22 @@ export function CreateMarketModal({ onClose, onSubmit }: CreateMarketModalProps)
           <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('createMarket.descriptionPlaceholder', 'Settlement rules')} rows={3} className="w-full bg-[#18181B] border border-[#27272A] rounded p-3 text-sm outline-none focus:border-[#00FFD1] resize-none" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder={t('createMarket.categoryPlaceholder', 'Category')} className="bg-[#18181B] border border-[#27272A] rounded p-3 text-sm outline-none focus:border-[#00FFD1]" />
-            <input value={oracleId} onChange={(e) => setOracleId(e.target.value)} placeholder={t('createMarket.oraclePlaceholder', 'Oracle / source')} className="bg-[#18181B] border border-[#27272A] rounded p-3 text-sm outline-none focus:border-[#00FFD1]" />
+            <div className="bg-[#18181B] border border-[#27272A] rounded p-3 text-xs text-[#A1A1AA] flex items-center">
+              {t('createMarket.manualResolution', 'Resolved manually by both admin wallets, from “Administration”')}
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="text-[10px] text-[#71717A] uppercase font-bold tracking-widest">
-              {t('createMarket.cutoff', 'Cut-off')}
-              <input type="datetime-local" value={cutoffLocal} onChange={(e) => setCutoffLocal(e.target.value)} className="mt-2 w-full bg-[#18181B] border border-[#27272A] rounded p-3 text-sm text-white outline-none focus:border-[#00FFD1]" />
-              {!cutoffLocal && (
-                <p className="mt-1 normal-case font-normal tracking-normal text-[10px] text-yellow-400/80">
-                  {t('createMarket.cutoffDefaultWarning', 'Sin fecha, caduca en 24h: {{date}}', { date: new Date(Date.now() + 24 * 60 * 60 * 1000).toLocaleString() })}
-                </p>
-              )}
-            </label>
-            <label className="text-[10px] text-[#71717A] uppercase font-bold tracking-widest">
-              {t('createMarket.resolution', 'Resolution')}
-              <input type="datetime-local" value={resolveLocal} onChange={(e) => setResolveLocal(e.target.value)} className="mt-2 w-full bg-[#18181B] border border-[#27272A] rounded p-3 text-sm text-white outline-none focus:border-[#00FFD1]" />
-              {!resolveLocal && (
-                <p className="mt-1 normal-case font-normal tracking-normal text-[10px] text-yellow-400/80">
-                  {t('createMarket.resolveDefaultWarning', 'Sin fecha, se usará cut-off + 24h')}
-                </p>
-              )}
-            </label>
-          </div>
+          <label className="block text-[10px] text-[#71717A] uppercase font-bold tracking-widest">
+            {t('createMarket.cutoff', 'Cut-off')}
+            <input type="datetime-local" value={cutoffLocal} onChange={(e) => setCutoffLocal(e.target.value)} className="mt-2 w-full bg-[#18181B] border border-[#27272A] rounded p-3 text-sm text-white outline-none focus:border-[#00FFD1]" />
+            <p className="mt-1 normal-case font-normal tracking-normal text-[10px] text-[#A1A1AA]">
+              {t('createMarket.cutoffHelp', 'Bets close at this time; from then on the admins can resolve it.')}
+            </p>
+            {!cutoffLocal && (
+              <p className="mt-1 normal-case font-normal tracking-normal text-[10px] text-yellow-400/80">
+                {t('createMarket.cutoffDefaultWarning', 'Sin fecha, caduca en 24h: {{date}}', { date: new Date(Date.now() + 24 * 60 * 60 * 1000).toLocaleString() })}
+              </p>
+            )}
+          </label>
           <div className="grid grid-cols-2 gap-3">
             <select value={currency} onChange={(e) => setCurrency(e.target.value as 'SOL' | 'LYNX')} className="bg-[#18181B] border border-[#27272A] rounded p-3 text-sm outline-none focus:border-[#00FFD1]">
               <option value="SOL">SOL</option>

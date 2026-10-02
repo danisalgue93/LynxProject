@@ -149,7 +149,7 @@ export function MarketsGrid({ onMarketSelect, canCreateMarket = false, onCreateM
              {search || category !== 'all'
                ? t('marketsGrid.clearFilters', 'Try adjusting your search or filters')
                : canCreateMarket
-                 ? t('marketsGrid.createFirstMarket', 'Create the first market from the admin panel.')
+                 ? t('marketsGrid.createFirstMarket', 'No markets yet: create the first one.')
                  : t('marketsGrid.noMarketsDesc', 'No markets have been created yet.')}
            </p>
          </div>

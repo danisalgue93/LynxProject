@@ -106,6 +106,8 @@ type OnChainDuelDto = {
   pubkey: string; id: string; parentMarket: string; creator: string; rival: string;
   amount: string; creatorOutcome: OnChainOutcome; rivalOutcome: OnChainOutcome;
   duelType: DuelType; status: 'Open' | 'Active' | 'Resolved' | 'Cancelled'; expiresTs: number;
+  // Título y resultado del mercado del duelo (para decir si se ganó o se perdió).
+  marketTitle?: string | null; marketResult?: OnChainOutcome | 'Unresolved' | null;
 };
 
 const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111'; // Pubkey::default (unaccepted duel's rival)
@@ -137,6 +139,8 @@ function mapOnChainDuel(d: OnChainDuelDto): Duel {
     // Without this flag the duel card showed the plain "Accept" button for
     // 1v1vP duels instead of letting the rival pick one of the free sides.
     isTernary: d.duelType === 'OneVOneVProtocol',
+    marketTitle: d.marketTitle ?? undefined,
+    marketResult: d.marketResult && d.marketResult !== 'Unresolved' ? outcomeToPosition(d.marketResult) : undefined,
   };
 }
 
@@ -460,15 +464,24 @@ export function useProgram() {
   }, []);
 
   // Fetch duels from backend
-  const fetchDuels = useCallback(async (): Promise<Duel[]> => {
+  // Con `wallet`: los duelos que se pueden aceptar más los de esa wallet que aún
+  // no se han resuelto. Con `completed`: solo los de esa wallet ya terminados
+  // (ver GET /api/onchain/duels en el servidor).
+  const fetchDuels = useCallback(async (options: { wallet?: string; completed?: boolean } = {}): Promise<Duel[]> => {
     const opId = `fetchDuels-${Date.now()}`;
     startOp(opId);
     try {
-      // On-chain-is-truth: read the indexed Duel accounts; fall back to legacy.
+      // On-chain-is-truth: read the indexed Duel accounts; fall back to legacy
+      // only if the index cannot be reached (an empty list is a real answer).
+      const params = new URLSearchParams();
+      if (options.wallet) params.set('wallet', options.wallet);
+      if (options.completed) params.set('completed', '1');
+      const query = params.toString();
       try {
-        const res = await apiFetch<{ data: OnChainDuelDto[] }>('/api/onchain/duels');
-        if (res?.data?.length) return res.data.map(mapOnChainDuel);
+        const res = await apiFetch<{ data: OnChainDuelDto[] }>(`/api/onchain/duels${query ? `?${query}` : ''}`);
+        if (Array.isArray(res?.data)) return res.data.map(mapOnChainDuel);
       } catch { /* on-chain index unavailable — fall through to legacy */ }
+      if (options.completed) return [];
       const response = await apiFetch<{ data: Duel[]; total: number; limit: number; offset: number }>('/api/duels?limit=200');
       return response.data;
     } catch (err) {
@@ -526,7 +539,9 @@ export function useProgram() {
       }
       const now = Date.now();
       const cutoffAtMs = marketParams.cutoffAt ?? now + 24 * 60 * 60 * 1000;
-      const resolveAtMs = marketParams.resolveAt ?? cutoffAtMs + 24 * 60 * 60 * 1000;
+      // Se resuelve en cuanto cierran las apuestas: la hora de resolución que
+      // guarda el programa es solo un segundo posterior al cierre.
+      const resolveAtMs = marketParams.resolveAt ?? cutoffAtMs + 1000;
       const currency = marketParams.currency ?? 'SOL';
 
       const { tx, marketPubkey } = buildCreateMarketTx({
@@ -536,8 +551,8 @@ export function useProgram() {
         isTernary: marketParams.isTernary ?? false,
         cutoffTs: Math.floor(cutoffAtMs / 1000),
         resolveTs: Math.floor(resolveAtMs / 1000),
-        // Oraculo manual: el propio admin propone/resuelve el resultado on-chain.
-        oracleAuthority: publicKey,
+        // Sin oracleAuthority: por defecto es la firma múltiple, así que el
+        // mercado solo se resuelve con las dos wallets desde «Administración».
       });
       const signature = await signAndSendOnChain(tx);
 

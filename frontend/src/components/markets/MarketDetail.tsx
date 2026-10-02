@@ -26,6 +26,8 @@ import { useToast } from "@/src/context/ToastContext";
 import { apiUrl } from "@/src/lib/api";
 import { getTxExplorerUrl } from "@/src/lib/explorer";
 import { useTranslation } from "react-i18next";
+import { useWallet } from "@solana/wallet-adapter-react";
+import { getManagedWalletAddress, useManagedAuthSession } from "@/src/lib/auth";
 
 interface MarketDetailProps {
   market: Market;
@@ -166,6 +168,9 @@ export function MarketDetail({
     useProgram();
   const { executeTransaction } = useBlockchainTransaction();
   const { addToast } = useToast();
+  const { publicKey } = useWallet();
+  const managedSession = useManagedAuthSession();
+  const currentWallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession) || undefined;
   const [marketDuels, setMarketDuels] = useState<Duel[]>([]);
   const [bookBids, setBookBids] = useState<OrderBookEntry[]>([]);
   const [bookAsks, setBookAsks] = useState<OrderBookEntry[]>([]);
@@ -217,7 +222,9 @@ export function MarketDetail({
   useEffect(() => {
     if (activeMode !== "duels") return;
     const loadDuels = async () => {
-      const duels = await fetchDuels();
+      // Los que se pueden aceptar y los tuyos sin resolver (misma regla que la
+      // pestaña «Duelos»).
+      const duels = await fetchDuels({ wallet: currentWallet });
       // On-chain duels carry the market's ACCOUNT ADDRESS as parentMarketId, not
       // the backend's market id, so comparing against market.id alone left this
       // tab empty for every duel that lives on the chain.
@@ -238,7 +245,7 @@ export function MarketDetail({
       eventBus.on('duel:updated', loadDuels),
     ];
     return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
-  }, [fetchDuels, activeMode, market.id, market.onChainMarket]);
+  }, [fetchDuels, activeMode, market.id, market.onChainMarket, currentWallet]);
 
   // The book tab used to render five hardcoded prices (0.645, 0.64, ...) and a
   // "Connect wallet to trade" card that showed even with the wallet already

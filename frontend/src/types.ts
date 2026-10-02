@@ -64,6 +64,9 @@ export interface Duel {
   acceptedAt?: number;
   resolvedAt?: number;
   winner?: string;
+  // Título y resultado del mercado del duelo, cuando ya se sabe (índice de la cadena).
+  marketTitle?: string;
+  marketResult?: Position;
   // Present when the duel lives on-chain (indexed from the Duel account). These
   // let accept/cancel build the real Anchor transaction against the right
   // accounts. Absent for legacy off-chain duels.

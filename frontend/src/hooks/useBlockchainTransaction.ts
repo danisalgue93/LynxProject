@@ -58,8 +58,9 @@ export function useBlockchainTransaction() {
     } catch (error) {
       console.error('Transaction error:', error);
       removeToast(toastId);
-      const message =
-        typeof error === 'string' ? error : getErrorMessage(error) || errorMessage;
+      // getErrorMessage también traduce los textos sueltos (p. ej. un fallo de
+      // conexión con Solana), así que no se enseñan tal cual.
+      const message = getErrorMessage(error) || errorMessage;
       if (!suppressErrorToast) {
         addToast({
           type: 'error',

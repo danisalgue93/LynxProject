@@ -115,7 +115,12 @@
     "cancelPending": "Cancelling duel...",
     "cancelRefund": "Cancel & Refund",
     "cancelSuccess": "Duel cancelled. Your funds have been refunded.",
-    "cancelling": "Cancelling..."
+    "cancelling": "Cancelling...",
+    "completedFilter": "Completed",
+    "noCompleted": "You have no finished duels yet.",
+    "resultWon": "Won · {{amount}}",
+    "resultLost": "Lost · {{amount}}",
+    "resultRefunded": "Refunded · {{amount}}"
   },
   "createDuel": {
     "title": "Forge 1v1 Duel",
@@ -240,7 +245,7 @@
     "sortBy": "Sort by",
     "noResults": "No markets match your filters",
     "clearFilters": "Try adjusting your search or filters",
-    "createFirstMarket": "Create the first market from the admin panel."
+    "createFirstMarket": "No markets yet: create the first one."
   },
   "dashboard": {
     "mainnetBadge": "MAINNET BETA",
@@ -311,7 +316,8 @@
     "portfolio": "My Account",
     "dao": "DAO / GOV",
     "docs": "Docs",
-    "settings": "Settings"
+    "settings": "Settings",
+    "admin": "Administration"
   },
   "settings": {
     "language": "Language",
@@ -568,6 +574,7 @@
     "marketProtocol": "MARKET PROTOCOL"
   },
   "createMarket": {
+    "manualResolution": "Resolved manually by both admin wallets, from “Administration”",
     "title": "Create Market",
     "subtitle": "Admin only + wallet signature",
     "closeModal": "Close modal",
@@ -575,15 +582,14 @@
     "descriptionPlaceholder": "Settlement rules",
     "categoryPlaceholder": "Category",
     "oraclePlaceholder": "Oracle / source",
-    "cutoff": "Cut-off",
-    "resolution": "Resolution",
+    "cutoff": "Betting closes",
     "ternary": "Ternary A/B/Draw",
     "binary": "Binary Yes/No",
     "submit": "Sign and Register Market",
     "errorTitleRequired": "The event needs a title.",
     "errorGeneric": "Could not create the market.",
     "cutoffDefaultWarning": "No date set — defaults to 24 h from now: {{date}}",
-    "resolveDefaultWarning": "No date set — defaults to cut-off + 24 h"
+    "cutoffHelp": "Bets close at this time; from then on the admins can resolve it."
   },
   "errorBoundary": {
     "title": "Something went wrong",
@@ -593,6 +599,74 @@
     "reload": "Reload page"
   },
   "errors": {
-    "tooManyRequests": "Too many attempts in a row. Wait a few minutes and try again."
+    "tooManyRequests": "Too many attempts in a row. Wait a few minutes and try again.",
+    "solanaUnreachable": "Cannot reach the Solana network right now. Try again in a few minutes.",
+    "solanaBusy": "The Solana network is busy right now. Try again in a minute.",
+    "serverUnreachable": "Cannot reach the LYNX server. Check your connection and try again."
+  },
+  "admin": {
+    "badge": "Administration",
+    "title": "Resolve markets",
+    "subtitle": "Every result needs both admin wallets: one proposes it and the other confirms it. Once confirmed, the market is resolved and the winners are paid automatically.",
+    "unlockTitle": "Enter administration",
+    "unlockHelp": "Type this wallet’s password and the 6-digit code from its authenticator app.",
+    "notConfigured": "This wallet has no password or authenticator yet. Set them up on the server with “npm run configurar-admin” (backend folder) and restart it.",
+    "password": "Password",
+    "code": "Authenticator code",
+    "enter": "Enter",
+    "refresh": "Refresh",
+    "lock": "Leave administration",
+    "loading": "Loading markets…",
+    "empty": "No markets are waiting for a result.",
+    "connectWallet": "Connect Phantom with the wallet {{expected}} to sign.",
+    "walletMismatch": "Phantom is using another wallet ({{connected}}). Switch Phantom to {{expected}} to sign.",
+    "endedAt": "Betting closed on {{date}}",
+    "pool": "Pool",
+    "yes": "YES",
+    "no": "NO",
+    "draw": "DRAW",
+    "proposeHint": "Choose the result. The other wallet will have to confirm it.",
+    "youProposed": "You proposed: {{result}}",
+    "otherProposed": "The other wallet ({{wallet}}) proposes: {{result}}",
+    "waitingOther": "Waiting for the other wallet to confirm or reject it.",
+    "checkAndDecide": "Check the result: if it is right, confirm it and the winners get paid.",
+    "expiresAt": "The proposal expires on {{date}}.",
+    "confirmProposeTitle": "Propose “{{result}}” for this market?",
+    "confirmProposeBody": "Nothing is paid out until the other wallet confirms it.",
+    "propose": "Propose",
+    "confirmResolveTitle": "Confirm “{{result}}”?",
+    "confirmResolveBody": "The market will be resolved right away and the money paid out to the winners. This cannot be undone.",
+    "confirm": "Confirm and pay out",
+    "confirmRejectTitle": "Reject this proposal?",
+    "confirmRejectBody": "The market will be waiting for a result again, for either wallet to propose.",
+    "reject": "Reject",
+    "confirmWithdrawTitle": "Withdraw your proposal?",
+    "withdraw": "Withdraw my proposal",
+    "back": "Back",
+    "signing": "Signing with Phantom…",
+    "proposed": "Proposal sent. The other wallet now has to confirm it.",
+    "resolved": "Market resolved. Prizes are paid out automatically within a few seconds.",
+    "rejected": "Proposal rejected. The market is waiting for a result again.",
+    "withdrawn": "Proposal withdrawn.",
+    "errors": {
+      "unauthorized": "This wallet is not allowed to do that.",
+      "invalidStatus": "This market is no longer waiting for a result (it may already be resolved).",
+      "tooEarly": "This market’s resolution time has not arrived yet.",
+      "invalidOutcome": "That result is not valid for this market.",
+      "notSigner": "This wallet is not one of the multisig signers.",
+      "alreadyApproved": "This wallet already signed this proposal: the confirmation must come from the other wallet.",
+      "thresholdNotMet": "The other wallet’s signature is still missing.",
+      "expired": "This proposal has expired. Propose the result again.",
+      "alreadyExecuted": "This proposal has already been carried out.",
+      "cancelled": "This proposal was already rejected or withdrawn.",
+      "paused": "The protocol is paused.",
+      "notProposer": "Only the other signer wallet can reject this proposal.",
+      "userRejected": "You cancelled the signature in Phantom.",
+      "noFunds": "This wallet does not have enough SOL to pay the network fee.",
+      "raced": "Another proposal was created at the same moment. Refresh and try again.",
+      "unknown": "Something went wrong. Refresh and try again.",
+      "mismatch": "What the page shows does not match the blockchain, so nothing was signed. Refresh; if it happens again, report it."
+    },
+    "fullyApproved": "Approved by both wallets: {{result}}. It is being resolved and paid out automatically…"
   }
 }

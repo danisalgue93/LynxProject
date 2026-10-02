@@ -31,8 +31,34 @@ const KNOWN_BACKEND_MESSAGES: Record<string, string> = {
   'Too many requests. Try again later.': 'errors.tooManyRequests',
 };
 
+export type ConnectionProblem = { key: string; fallback: string };
+
+/**
+ * Connection failures, explained instead of shown raw.
+ *
+ * web3.js wraps them as e.g. "failed to get recent blockhash: TypeError: Failed
+ * to fetch" when the Solana node does not answer (the public devnet node drops
+ * connections or rate-limits often). A bare "Failed to fetch" with no Solana call
+ * in it means our own backend could not be reached. Both used to surface as
+ * English jargon in the error toast.
+ */
+export function describeConnectionProblem(message: string): ConnectionProblem | null {
+  const talksToSolana = /blockhash|failed to (get|send|simulate|confirm)|signature|rpc/i.test(message);
+  if (talksToSolana && /\b429\b|too many requests/i.test(message)) {
+    return { key: 'errors.solanaBusy', fallback: 'The Solana network is busy right now. Try again in a minute.' };
+  }
+  const isNetwork = /failed to fetch|fetch failed|networkerror|network request failed|load failed|err_connection|econnrefused|etimedout|socket hang up/i.test(message);
+  if (!isNetwork) return null;
+  return talksToSolana
+    ? { key: 'errors.solanaUnreachable', fallback: 'Cannot reach the Solana network right now. Try again in a few minutes.' }
+    : { key: 'errors.serverUnreachable', fallback: 'Cannot reach the LYNX server. Check your connection and try again.' };
+}
+
 function translateKnown(message: string): string {
-  const key = KNOWN_BACKEND_MESSAGES[message];
-  if (!key || !i18next.isInitialized) return message;
-  return String(i18next.t(key, { defaultValue: message }));
+  const problem = describeConnectionProblem(message);
+  const key = problem?.key ?? KNOWN_BACKEND_MESSAGES[message];
+  if (!key) return message;
+  const fallback = problem?.fallback ?? message;
+  if (!i18next.isInitialized) return fallback;
+  return String(i18next.t(key, { defaultValue: fallback }));
 }

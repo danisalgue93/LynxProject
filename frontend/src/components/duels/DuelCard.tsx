@@ -27,6 +27,8 @@ function DuelCardImpl({ duel }: DuelCardProps) {
   const [isCancelling, setIsCancelling] = useState(false);
 
   useEffect(() => {
+    // Los duelos de la cadena ya traen el título de su mercado.
+    if (duel.marketTitle) return;
     const loadMarket = async () => {
       try {
         const market = await apiFetch<Market>(`/api/markets/${duel.parentMarketId}`);
@@ -34,12 +36,23 @@ function DuelCardImpl({ duel }: DuelCardProps) {
       } catch { /* ignore - parent market may have been deleted */ }
     };
     loadMarket();
-  }, [duel.parentMarketId]);
+  }, [duel.parentMarketId, duel.marketTitle]);
 
   const isOpen = duel.status === DuelStatus.OPEN;
   const isLynx = duel.currency === 'LYNX';
   const currentWallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession) || '';
   const isCreator = Boolean(currentWallet && duel.creator === currentWallet);
+  const isRival = Boolean(currentWallet && duel.rival === currentWallet);
+  // El ganador se lleva el bote de los dos menos el 10 % de comisión (5 % para
+  // quienes hacen staking de LYNX y 5 % para la tesorería), igual que en lib.rs.
+  const winnerPayout = duel.amount * 2 * 0.9;
+  // Duelos terminados en los que participaste: ¿ganado, perdido o devuelto?
+  const myPosition = isCreator ? duel.positionA : isRival ? duel.positionB : undefined;
+  const myResult: 'won' | 'lost' | 'refunded' | null =
+    duel.status === DuelStatus.CANCELLED && (isCreator || isRival) ? 'refunded'
+      : duel.status === DuelStatus.RESOLVED && myPosition && duel.marketResult
+        ? (myPosition === duel.marketResult ? 'won' : 'lost')
+        : null;
 
   const handleAccept = async (position?: Position) => {
     if (duel.status !== DuelStatus.OPEN || isCreator) return;
@@ -139,7 +152,7 @@ function DuelCardImpl({ duel }: DuelCardProps) {
         <div className="mb-4 md:mb-8">
           <div className="text-[7px] md:text-[9px] uppercase text-[#52525B] font-bold mb-0.5 md:mb-1 tracking-widest">{t('duels.targetMarket', 'Target Market')}</div>
           <h4 className="text-xs md:text-sm font-bold text-[#E4E4E7] line-clamp-1 group-hover:text-[#00FFD1] transition-colors tracking-tight">
-            {parentMarket?.title || t('duels.unknownMarket', 'Unknown Market')}
+            {duel.marketTitle || parentMarket?.title || t('duels.unknownMarket', 'Unknown Market')}
           </h4>
         </div>
 
@@ -201,7 +214,7 @@ function DuelCardImpl({ duel }: DuelCardProps) {
           <div className="space-y-0.5 md:space-y-1">
              <div className="text-[7px] md:text-[8px] uppercase font-bold text-[#71717A] tracking-widest">{t('duels.winnerGets', 'Winner Gets')}</div>
              <div className="text-xs md:text-sm font-mono font-bold text-white tracking-tighter">
-                {duel.currency === 'LYNX' ? `${((duel.amount * 2) * 0.999).toLocaleString()} $LYNX` : formatSOL((duel.amount * 2) * 0.999)}
+                {duel.currency === 'LYNX' ? `${winnerPayout.toLocaleString()} $LYNX` : formatSOL(winnerPayout)}
              </div>
           </div>
           <div className="text-right flex flex-col justify-center items-end hidden sm:flex">
@@ -240,8 +253,23 @@ function DuelCardImpl({ duel }: DuelCardProps) {
         </div>
 
         <div className="mt-auto shrink-0">
-          {/* Creator sees a cancel/refund button while the duel is still OPEN */}
-          {isCreator && isOpen ? (
+          {myResult ? (
+            <div
+              className={cn(
+                "h-10 md:h-12 rounded border flex items-center justify-center text-[9px] md:text-[10px] font-black uppercase tracking-widest",
+                myResult === 'won' && "bg-emerald-400/10 border-emerald-400/40 text-emerald-400",
+                myResult === 'lost' && "bg-red-400/10 border-red-400/40 text-red-400",
+                myResult === 'refunded' && "bg-[#18181B] border-[#27272A] text-[#A1A1AA]"
+              )}
+            >
+              {myResult === 'won'
+                ? t('duels.resultWon', 'Won · {{amount}}', { amount: formatSOL(winnerPayout) })
+                : myResult === 'lost'
+                  ? t('duels.resultLost', 'Lost · {{amount}}', { amount: formatSOL(duel.amount) })
+                  : t('duels.resultRefunded', 'Refunded · {{amount}}', { amount: formatSOL(duel.amount) })}
+            </div>
+          ) : /* Creator sees a cancel/refund button while the duel is still OPEN */
+          isCreator && isOpen ? (
             <div className="h-10 md:h-12">
               <button
                 onClick={handleCancel}

@@ -6,6 +6,8 @@ import { Sword, Plus, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/src/lib/utils';
 import { eventBus } from '@/src/lib/eventBus';
+import { useWallet } from '@solana/wallet-adapter-react';
+import { getManagedWalletAddress, useManagedAuthSession } from '@/src/lib/auth';
 
 interface DuelsGridProps {
   onCreateDuel?: () => void;
@@ -19,10 +21,16 @@ export function DuelsGrid({ onCreateDuel, readOnly = false }: DuelsGridProps) {
   const { fetchDuels, isLoading, error } = useProgram();
   const [duels, setDuels] = useState<Duel[]>([]);
   const [filter, setFilter] = useState<FilterType>('ALL');
+  // «Completados»: tus duelos ya terminados (ganados, perdidos o devueltos).
+  // Sin él: los que puedes aceptar y los tuyos que aún no se han resuelto.
+  const [showCompleted, setShowCompleted] = useState(false);
+  const { publicKey } = useWallet();
+  const managedSession = useManagedAuthSession();
+  const wallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession) || undefined;
 
   useEffect(() => {
     const loadDuels = async () => {
-      const data = await fetchDuels();
+      const data = await fetchDuels({ wallet, completed: showCompleted });
       setDuels(data);
     };
     loadDuels();
@@ -31,7 +39,7 @@ export function DuelsGrid({ onCreateDuel, readOnly = false }: DuelsGridProps) {
     const offAccepted = eventBus.on('duel:accepted', onUpdate);
     const offUpdated = eventBus.on('duel:updated', onUpdate);
     return () => { offCreated(); offAccepted(); offUpdated(); };
-  }, [fetchDuels]);
+  }, [fetchDuels, wallet, showCompleted]);
 
   const filteredDuels = duels.filter(duel => {
     if (filter === '1v1') return !duel.isTernary;
@@ -70,6 +78,19 @@ export function DuelsGrid({ onCreateDuel, readOnly = false }: DuelsGridProps) {
             ))}
           </div>
 
+          <button
+            onClick={() => setShowCompleted((v) => !v)}
+            aria-pressed={showCompleted}
+            className={cn(
+              "px-3 md:px-4 py-2.5 md:py-3 text-[9px] md:text-[10px] font-black uppercase tracking-widest rounded border transition-all whitespace-nowrap",
+              showCompleted
+                ? "bg-[#27272A] text-white border-[#3F3F46]"
+                : "bg-[#18181B] text-[#71717A] border-[#27272A] hover:text-white"
+            )}
+          >
+            {t('duels.completedFilter', 'Completed')}
+          </button>
+
           <button 
             onClick={onCreateDuel}
             disabled={readOnly && !onCreateDuel}
@@ -95,9 +116,15 @@ export function DuelsGrid({ onCreateDuel, readOnly = false }: DuelsGridProps) {
           {filteredDuels.map(duel => (
             <DuelCard key={duel.id} duel={duel} />
           ))}
-          
+
+          {showCompleted && filteredDuels.length === 0 && (
+            <div className="col-span-full text-center text-[#71717A] text-sm py-12">
+              {t('duels.noCompleted', 'You have no finished duels yet.')}
+            </div>
+          )}
+
           {/* Invitation card */}
-          <div
+          {!showCompleted && <div
             role="button"
             tabIndex={0}
             aria-label={t('duels.hostActive', 'Host active Duel')}
@@ -115,7 +142,7 @@ export function DuelsGrid({ onCreateDuel, readOnly = false }: DuelsGridProps) {
             </div>
             <h4 className="text-[11px] font-black text-white mb-2 uppercase tracking-widest">{t('duels.hostActive', 'Host active Duel')}</h4>
             <p className="text-[10px] text-[#71717A] max-w-[140px] uppercase font-bold tracking-tight">{t('duels.challengePool', 'Challenge the pool to a fixed-odds outcome.')}</p>
-          </div>
+          </div>}
         </div>
       )}
     </div>

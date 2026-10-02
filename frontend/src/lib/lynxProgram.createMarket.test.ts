@@ -60,8 +60,12 @@ describe('buildCreateMarketTx', () => {
     expect(ix.data.readBigUInt64LE(8)).toBe(marketId);
     expect(ix.data.readUInt32LE(16)).toBe(13); // Borsh string length
     expect(ix.data.subarray(20, 33).toString('utf8')).toBe(title);
-    // oracle_authority defaults to the admin (manual oracle).
-    expect(new PublicKey(ix.data.subarray(33, 65)).toBase58()).toBe(admin.toBase58());
+    // oracle_authority defaults to the multisig PDA, which can never sign: no
+    // single wallet can resolve the market, only the two-signature route.
+    const [multisig] = PublicKey.findProgramAddressSync(
+      [Buffer.from('multisig'), lynx.configPda(programId).toBuffer()], programId);
+    expect(new PublicKey(ix.data.subarray(33, 65)).toBase58()).toBe(multisig.toBase58());
+    expect(multisig.toBase58()).not.toBe(admin.toBase58());
     expect(ix.data.readBigInt64LE(65)).toBe(BigInt(cutoffTs));
     expect(ix.data.readBigInt64LE(73)).toBe(BigInt(resolveTs));
     expect(ix.data[81]).toBe(0); // Currency::SOL
@@ -76,6 +80,8 @@ describe('buildCreateMarketTx', () => {
       { key: vault, signer: false, writable: true },
       { key: admin, signer: true, writable: true },
       { key: SystemProgram.programId, signer: false, writable: false },
+      // Firma múltiple: oráculo del mercado y quién más puede crearlo.
+      { key: multisig, signer: false, writable: false },
     ]);
   });
 

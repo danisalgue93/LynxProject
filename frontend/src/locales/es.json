@@ -92,7 +92,7 @@
     "waiting": "Esperando...",
     "accepting": "Aceptando...",
     "acceptDuel": "Aceptar Duelo",
-    "matchProgress": "Progreso del Match",
+    "matchProgress": "En juego",
     "winnerGets": "Ganador Recibe",
     "endReward": "Recompensa",
     "burn": "Quema de Protocolo",
@@ -115,7 +115,12 @@
     "cancelPending": "Cancelando duelo...",
     "cancelRefund": "Cancelar y reembolsar",
     "cancelSuccess": "Duelo cancelado. Tus fondos han sido reembolsados.",
-    "cancelling": "Cancelando..."
+    "cancelling": "Cancelando...",
+    "completedFilter": "Completados",
+    "noCompleted": "Todavía no tienes duelos terminados.",
+    "resultWon": "Ganado · {{amount}}",
+    "resultLost": "Perdido · {{amount}}",
+    "resultRefunded": "Devuelto · {{amount}}"
   },
   "createDuel": {
     "title": "Forjar Duelo 1v1",
@@ -240,7 +245,7 @@
     "sortBy": "Ordenar por",
     "noResults": "Ningún mercado coincide con tus filtros",
     "clearFilters": "Prueba ajustando tu búsqueda o filtros",
-    "createFirstMarket": "Crea el primer mercado desde el panel admin."
+    "createFirstMarket": "Todavía no hay mercados: crea el primero."
   },
   "dashboard": {
     "mainnetBadge": "BETA MAINNET",
@@ -311,7 +316,8 @@
     "portfolio": "Mi Cuenta",
     "dao": "DAO / GOB",
     "docs": "Docs",
-    "settings": "Ajustes"
+    "settings": "Ajustes",
+    "admin": "Administración"
   },
   "settings": {
     "language": "Idioma",
@@ -568,6 +574,7 @@
     "marketProtocol": "PROTOCOLO DE MERCADO"
   },
   "createMarket": {
+    "manualResolution": "Lo resuelven a mano las dos wallets administradoras, desde «Administración»",
     "title": "Crear mercado",
     "subtitle": "Solo administrador + firma wallet",
     "closeModal": "Cerrar modal",
@@ -575,15 +582,14 @@
     "descriptionPlaceholder": "Reglas de settlement",
     "categoryPlaceholder": "Categoría",
     "oraclePlaceholder": "Oracle / fuente",
-    "cutoff": "Cierre",
-    "resolution": "Resolución",
+    "cutoff": "Cierre de apuestas",
     "ternary": "Ternario A/B/Empate",
     "binary": "Binario Sí/No",
     "submit": "Firmar y registrar mercado",
     "errorTitleRequired": "El evento necesita un título.",
     "errorGeneric": "No se pudo crear el mercado.",
     "cutoffDefaultWarning": "Sin fecha — se usará 24 h desde ahora: {{date}}",
-    "resolveDefaultWarning": "Sin fecha — se usará cut-off + 24 h"
+    "cutoffHelp": "A esta hora se cierran las apuestas; desde entonces los administradores ya pueden resolverlo."
   },
   "errorBoundary": {
     "title": "Algo salió mal",
@@ -593,6 +599,74 @@
     "reload": "Recargar página"
   },
   "errors": {
-    "tooManyRequests": "Demasiados intentos seguidos. Espera unos minutos y vuelve a probar."
+    "tooManyRequests": "Demasiados intentos seguidos. Espera unos minutos y vuelve a probar.",
+    "solanaUnreachable": "No se puede conectar con la red de Solana ahora mismo. Vuelve a probar en unos minutos.",
+    "solanaBusy": "La red de Solana está saturada ahora mismo. Vuelve a probar en un minuto.",
+    "serverUnreachable": "No se puede conectar con el servidor de LYNX. Comprueba tu conexión y vuelve a probar."
+  },
+  "admin": {
+    "badge": "Administración",
+    "title": "Resolver mercados",
+    "subtitle": "Cada resultado necesita las dos wallets administradoras: una lo propone y la otra lo confirma. Al confirmarlo, el mercado queda resuelto y se paga a los ganadores automáticamente.",
+    "unlockTitle": "Entrar en administración",
+    "unlockHelp": "Escribe la contraseña de esta wallet y el código de 6 cifras de su autenticador.",
+    "notConfigured": "Esta wallet todavía no tiene contraseña ni autenticador. Dalos de alta en el servidor con «npm run configurar-admin» (carpeta backend) y reinícialo.",
+    "password": "Contraseña",
+    "code": "Código del autenticador",
+    "enter": "Entrar",
+    "refresh": "Actualizar",
+    "lock": "Salir de administración",
+    "loading": "Cargando mercados…",
+    "empty": "No hay mercados pendientes de resolver.",
+    "connectWallet": "Conecta Phantom con la wallet {{expected}} para firmar.",
+    "walletMismatch": "Phantom está usando otra wallet ({{connected}}). Cambia en Phantom a {{expected}} para firmar.",
+    "endedAt": "Apuestas cerradas el {{date}}",
+    "pool": "Bote",
+    "yes": "SÍ",
+    "no": "NO",
+    "draw": "EMPATE",
+    "proposeHint": "Elige el resultado. La otra wallet tendrá que confirmarlo.",
+    "youProposed": "Has propuesto: {{result}}",
+    "otherProposed": "La otra wallet ({{wallet}}) propone: {{result}}",
+    "waitingOther": "Esperando a que la otra wallet lo confirme o lo rechace.",
+    "checkAndDecide": "Comprueba el resultado: si es correcto, confírmalo y se pagará a los ganadores.",
+    "expiresAt": "La propuesta caduca el {{date}}.",
+    "confirmProposeTitle": "¿Proponer «{{result}}» para este mercado?",
+    "confirmProposeBody": "No se reparte nada hasta que la otra wallet lo confirme.",
+    "propose": "Proponer",
+    "confirmResolveTitle": "¿Confirmar «{{result}}»?",
+    "confirmResolveBody": "El mercado quedará resuelto al momento y se repartirá el dinero a los ganadores. No se puede deshacer.",
+    "confirm": "Confirmar y repartir",
+    "confirmRejectTitle": "¿Rechazar esta propuesta?",
+    "confirmRejectBody": "El mercado volverá a quedar pendiente para que cualquiera de las dos wallets proponga el resultado.",
+    "reject": "Rechazar",
+    "confirmWithdrawTitle": "¿Retirar tu propuesta?",
+    "withdraw": "Retirar mi propuesta",
+    "back": "Volver",
+    "signing": "Firmando con Phantom…",
+    "proposed": "Propuesta enviada. Ahora la otra wallet tiene que confirmarla.",
+    "resolved": "Mercado resuelto. Los premios se reparten automáticamente en unos segundos.",
+    "rejected": "Propuesta rechazada. El mercado vuelve a estar pendiente.",
+    "withdrawn": "Propuesta retirada.",
+    "errors": {
+      "unauthorized": "Esta wallet no puede hacer eso.",
+      "invalidStatus": "Este mercado ya no está pendiente de resultado (puede que ya esté resuelto).",
+      "tooEarly": "Todavía no ha llegado la hora de resolución de este mercado.",
+      "invalidOutcome": "Ese resultado no es válido para este mercado.",
+      "notSigner": "Esta wallet no es firmante de la firma múltiple.",
+      "alreadyApproved": "Esta wallet ya ha firmado esta propuesta: la confirmación tiene que venir de la otra wallet.",
+      "thresholdNotMet": "Falta la firma de la otra wallet.",
+      "expired": "Esta propuesta ha caducado. Vuelve a proponer el resultado.",
+      "alreadyExecuted": "Esta propuesta ya se ejecutó.",
+      "cancelled": "Esta propuesta ya fue rechazada o retirada.",
+      "paused": "El protocolo está en pausa.",
+      "notProposer": "Solo la otra wallet firmante puede rechazar esta propuesta.",
+      "userRejected": "Has cancelado la firma en Phantom.",
+      "noFunds": "Esta wallet no tiene SOL suficiente para pagar la comisión de la red.",
+      "raced": "Se acaba de crear otra propuesta a la vez. Actualiza y vuelve a probar.",
+      "unknown": "Algo ha fallado. Actualiza y vuelve a probar.",
+      "mismatch": "Lo que enseña la página no coincide con lo que hay en la cadena, así que no se ha firmado nada. Actualiza; si vuelve a pasar, avisa."
+    },
+    "fullyApproved": "Aprobada por las dos wallets: {{result}}. Se está resolviendo y pagando automáticamente…"
   }
 }

@@ -15,6 +15,8 @@ import { OrderBookView } from '../components/orderbook/OrderBookView';
 import { PortfolioView } from '../components/portfolio/PortfolioView';
 import { GovernanceView } from '../components/dao/GovernanceView';
 import { DocsView } from '../components/docs/DocsView';
+import { AdminView } from '../components/admin/AdminView';
+import { useAdminAccess } from '../hooks/useAdminAccess';
 import { MarketDetail } from '../components/markets/MarketDetail';
 import { CreateDuelModal } from '../components/duels/CreateDuelModal';
 import { CreateMarketModal } from '../components/markets/CreateMarketModal';
@@ -32,7 +34,7 @@ import { useToast } from '../context/ToastContext';
 
 export function Dashboard() {
   const { t } = useTranslation();
-  const { logout, isAdmin, isAuthenticated } = useAuth();
+  const { logout, isAdmin, isAuthenticated, user } = useAuth();
   const { publicKey } = useWallet();
   const managedSession = useManagedAuthSession();
   const { addToast } = useToast();
@@ -46,6 +48,9 @@ export function Dashboard() {
   const activeWallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession);
   const socketRef = useRef<Socket | null>(null);
   const governanceReadOnly = !isAuthenticated || !activeWallet;
+  // «Administración»: solo para las wallets firmantes de la firma múltiple.
+  const { access: adminAccess, refresh: refreshAdminAccess } = useAdminAccess(isAuthenticated, user?.walletAddress);
+  const showAdmin = !!adminAccess?.isAdmin;
 
   useEffect(() => {
     try {
@@ -126,6 +131,7 @@ export function Dashboard() {
         setActiveTab={(tab) => { setActiveTab(tab); closeSidebar(); }} 
         isOpen={isSidebarOpen}
         onClose={closeSidebar}
+        showAdmin={showAdmin}
       />
       
       <main className="flex-1 flex flex-col overflow-y-auto relative custom-scrollbar mobile-no-scrollbar">
@@ -182,6 +188,16 @@ export function Dashboard() {
                 transition={{ duration: 0.3 }}
               >
                 <GovernanceView readOnly={governanceReadOnly} />
+              </motion.div>
+            ) : activeTab === 'admin' && showAdmin && adminAccess ? (
+              <motion.div
+                key="admin"
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -20 }}
+                transition={{ duration: 0.3 }}
+              >
+                <AdminView access={adminAccess} onAccessChange={refreshAdminAccess} />
               </motion.div>
             ) : activeTab === 'docs' ? (
               <motion.div
