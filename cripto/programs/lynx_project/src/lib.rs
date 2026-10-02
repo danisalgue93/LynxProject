@@ -141,11 +141,15 @@ pub mod lynx_project {
         require!(!proposal.cancelled, LynxError::ProposalCancelled);
         let is_proposer = ctx.accounts.signer.key() == proposal.proposer;
         let is_expired = now >= proposal.expires_ts;
-        require!(is_proposer || is_expired, LynxError::NotProposer);
-        require!(
-            is_proposer || is_multisig_signer(&ctx.accounts.multisig, ctx.accounts.signer.key()),
-            LynxError::NotAMultisigSigner
-        );
+        let is_member = is_multisig_signer(&ctx.accounts.multisig, ctx.accounts.signer.key());
+        // Un resultado propuesto para un mercado lo puede RECHAZAR cualquier
+        // otro firmante (botón «Rechazar» de la web): así el mercado vuelve a
+        // quedar pendiente y se puede proponer de nuevo. Rechazar no mueve
+        // fondos, y con 2 de 2 no aprobar ya equivalía a vetar. El resto de
+        // acciones de gobierno solo las retira quien las propuso.
+        let is_rejectable_resolution = matches!(proposal.action, GovernanceAction::ResolveMarketAdmin { .. }) && is_member;
+        require!(is_proposer || is_expired || is_rejectable_resolution, LynxError::NotProposer);
+        require!(is_proposer || is_member, LynxError::NotAMultisigSigner);
         proposal.cancelled = true;
         Ok(())
     }
@@ -214,9 +218,17 @@ pub mod lynx_project {
 
     // Variante de execute_action especifica para GovernanceAction::ResolveMarketAdmin,
     // que si necesita las cuentas Market/vault/rewards_vault/treasury para poder
-    // mover fondos de verdad (via finalize_market_and_fees). Solo aplicable como
-    // fallback cuando el oraculo nunca llamo a propose_resolution dentro de
-    // ORACLE_TIMEOUT_SECONDS (ver require de mas abajo).
+    // mover fondos de verdad (via finalize_market_and_fees).
+    //
+    // Es la vía normal para resolver a mano (sección «Administración» de la
+    // web): un firmante propone el resultado, otro lo confirma y, en la misma
+    // transacción que su approve_action, esto resuelve el mercado AL MOMENTO.
+    // A diferencia del resto de acciones de gobierno, aquí no hay hora de
+    // espera: las firmas que deciden ya están puestas y esperar solo retrasaría
+    // los pagos. Tampoco hay que esperar a oracle_deadline: basta con que se
+    // hayan cerrado las apuestas del mercado. Los mercados que crea la web
+    // tienen como oráculo la propia firma múltiple (una PDA, que no firma), así
+    // que ninguna wallet puede resolverlos sola: solo por aquí.
     pub fn execute_resolve_market_admin(ctx: Context<ExecuteResolveMarketAdmin>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         // `action` is Copy: read every field we need out of `proposal` under a
@@ -228,10 +240,6 @@ pub mod lynx_project {
             require!(!proposal.cancelled, LynxError::ProposalCancelled);
             require!(now < proposal.expires_ts, LynxError::ProposalExpired);
             require!(proposal.threshold_reached_ts != 0, LynxError::ThresholdNotMet);
-            require!(
-                now >= proposal.threshold_reached_ts.checked_add(GOVERNANCE_EXECUTION_DELAY_SECONDS).ok_or(LynxError::MathOverflow)?,
-                LynxError::TimelockNotElapsed
-            );
             proposal.action
         };
 
@@ -244,7 +252,9 @@ pub mod lynx_project {
         };
 
         require!(result_is_valid(result, ctx.accounts.market.is_ternary), LynxError::InvalidOutcome);
-        require!(now >= ctx.accounts.market.oracle_deadline, LynxError::OracleTimeoutNotReached);
+        // Se puede resolver en cuanto se cierran las apuestas: la web ya no pide
+        // una hora de resolución aparte (la pone un segundo después del cierre).
+        require!(now >= ctx.accounts.market.cutoff_ts, LynxError::CutoffNotReached);
         require!(
             ctx.accounts.market.status == MarketStatus::CutOff
                 || ctx.accounts.market.status == MarketStatus::Active
@@ -254,8 +264,8 @@ pub mod lynx_project {
 
         // CR-01: congela el ratio para la via de fallback admin, que se salta
         // propose_resolution. Igual que alli, el valor sale del TWAP y no del
-        // supply instantaneo (SC-01): esta instruccion se ejecuta en un momento
-        // conocido de antemano (tras el timelock), asi que un ratio instantaneo
+        // supply instantaneo (SC-01): la confirmación que dispara esta
+        // instrucción es una transacción visible, así que un ratio instantaneo
         // seria trivialmente manipulable quemando LYNX en el mismo bloque.
         if ctx.accounts.market.currency == Currency::SOL && ctx.accounts.market.mint_ratio_snapshot_bps == 0 {
             ctx.accounts.market.mint_ratio_snapshot_bps =
@@ -302,7 +312,27 @@ pub mod lynx_project {
         is_ternary: bool,
     ) -> Result<()> {
         require!(title.len() <= Market::TITLE_MAX, LynxError::TextTooLong);
-        require_keys_eq!(ctx.accounts.admin.key(), ctx.accounts.config.admin, LynxError::Unauthorized);
+        // Pueden crear mercados el admin del protocolo y, una vez creada la firma
+        // múltiple, cualquiera de sus firmantes (las dos wallets administradoras).
+        // Crear no mueve dinero: el resultado lo siguen decidiendo las dos firmas.
+        let creator = ctx.accounts.admin.key();
+        let may_create = creator == ctx.accounts.config.admin
+            || (ctx.accounts.config.multisig_initialized && {
+                let multisig_info = ctx.accounts.multisig.to_account_info();
+                require_keys_eq!(*multisig_info.owner, *ctx.program_id, LynxError::Unauthorized);
+                let multisig = Multisig::try_deserialize(&mut &multisig_info.try_borrow_data()?[..])?;
+                is_multisig_signer(&multisig, creator)
+            });
+        require!(may_create, LynxError::Unauthorized);
+        // El resultado de TODO mercado lo decide la firma múltiple (una wallet
+        // propone y la otra confirma, ver execute_resolve_market_admin). Si quien
+        // lo crea pudiera nombrar oráculo a cualquier clave —la suya, por ejemplo—,
+        // esa clave sola resolvería el mercado con propose_resolution y el
+        // reparto saldría al instante, saltándose la segunda firma. La dirección
+        // de la firma múltiple es una PDA: nadie puede firmar como ella, así que
+        // la vía del oráculo queda cerrada para los mercados nuevos. Para usar
+        // algún día un oráculo automático habrá que cambiar esta regla.
+        require_keys_eq!(oracle_authority, ctx.accounts.multisig.key(), LynxError::OracleMustBeMultisig);
         let now = Clock::get()?.unix_timestamp;
         require!(cutoff_ts > now, LynxError::CutoffInPast);
         require!(resolve_ts > now, LynxError::CutoffInPast);
@@ -1689,6 +1719,47 @@ pub mod lynx_project {
         Ok(())
     }
 
+    // Devuelve al creador el SOL de un duelo que nadie aceptó y que ya no se
+    // puede aceptar: accept_duel exige now < expires_ts y now < cutoff del
+    // mercado, así que pasado cualquiera de los dos el duelo está muerto. Hasta
+    // ahora solo cancel_duel lo liberaba, y exige la firma del creador: si no
+    // volvía a entrar, su SOL se quedaba bloqueado para siempre.
+    // Lanzable por cualquiera (el automatismo lo hace solo): el reembolso va
+    // siempre al creador — fijado por `address` — y por el importe exacto del
+    // duelo, así que quien lo lance no decide nada.
+    pub fn expire_duel(ctx: Context<ExpireDuel>) -> Result<()> {
+        let duel = &mut ctx.accounts.duel;
+        require!(duel.status == DuelStatus::Open, LynxError::InvalidStatus);
+        let now = Clock::get()?.unix_timestamp;
+        require!(
+            now >= duel.expires_ts || now >= ctx.accounts.parent_market.cutoff_ts,
+            LynxError::DuelNotExpired
+        );
+
+        transfer_lamports(&ctx.accounts.duel_vault.to_account_info(), &ctx.accounts.creator.to_account_info(), duel.amount)?;
+        // SC-03: igual que cancel_duel, devuelve la exposición del protocolo que
+        // create_duel reservó para un 1v1vP.
+        if duel.duel_type == DuelType::OneVOneVProtocol {
+            ctx.accounts.config.protocol_duel_exposure = ctx
+                .accounts
+                .config
+                .protocol_duel_exposure
+                .saturating_sub(duel.amount);
+        }
+        duel.status = DuelStatus::Cancelled;
+        Ok(())
+    }
+
+    // Crea, una sola vez, la cuenta de LYNX de la «venta inicial»: el 60 % de la
+    // emisión que reparte mint_lynx_distribution. Nunca se había creado ninguna,
+    // así que ese reparto no tenía adónde ir. Tiene dirección fija (PDA) para que
+    // el automatismo y la web sepan siempre cuál es, y pertenece a la tesorería,
+    // como exige mint_lynx_distribution. Lanzable por cualquiera: dirección, mint
+    // y dueño los fija el programa; quien la llame solo paga el alquiler.
+    pub fn init_initial_sale_lynx_account(_ctx: Context<InitInitialSaleLynxAccount>) -> Result<()> {
+        Ok(())
+    }
+
     // --- DAO on-chain (propuestas + voto ponderado por stake) ---
     // Crear propuestas queda restringido al admin del protocolo, igual que la
     // ruta off-chain /api/proposals (requireAdminSessionOnly). Votar es abierto
@@ -1812,9 +1883,17 @@ pub struct CreateMarket<'info> {
     pub market: Account<'info, Market>,
     #[account(init, payer = admin, space = MarketVault::LEN, seeds = [b"vault", market.key().as_ref()], bump)]
     pub vault: Account<'info, MarketVault>,
+    // Quien crea el mercado: el admin del protocolo o un firmante de la firma múltiple.
     #[account(mut)]
     pub admin: Signer<'info>,
     pub system_program: Program<'info, System>,
+    // Dirección fija de la firma múltiple (seeds): será el oráculo del mercado y
+    // dice quién más puede crearlo. Va al final para no mover las demás cuentas.
+    // Sin comprobar el tipo aquí porque antes de init_multisig todavía no existe;
+    // create_market la lee a mano solo cuando la firma múltiple está creada.
+    /// CHECK: address pinned by seeds; owner and discriminator checked in create_market.
+    #[account(seeds = [b"multisig", config.key().as_ref()], bump)]
+    pub multisig: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -2377,10 +2456,16 @@ pub struct ClaimMarketSol<'info> {
     pub market: Account<'info, Market>,
     #[account(mut, seeds = [b"vault", market.key().as_ref()], bump = vault.bump)]
     pub vault: Account<'info, MarketVault>,
-    #[account(mut, has_one = market, constraint = position.owner == claimant.key() @ LynxError::Unauthorized)]
+    #[account(mut, has_one = market)]
     pub position: Account<'info, UserPosition>,
-    #[account(mut)]
-    pub claimant: Signer<'info>,
+    // Cobro lanzable por cualquiera (el automatismo de pagos lo envía por cada
+    // ganador). El premio solo puede ir al dueño de la posición — fijado por
+    // `address` —, así que quien lo lance no decide nada. El dueño sigue
+    // pudiendo cobrar él mismo exactamente igual que antes: mismo orden de
+    // cuentas, y firmar de más no molesta.
+    /// CHECK: must be the position owner; receives the lamports.
+    #[account(mut, address = position.owner @ LynxError::Unauthorized)]
+    pub claimant: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -2394,7 +2479,7 @@ pub struct ClaimMarketLynx<'info> {
     pub config: Box<Account<'info, ProtocolConfig>>,
     #[account(seeds = [b"market", market.id.to_le_bytes().as_ref()], bump = market.bump)]
     pub market: Box<Account<'info, Market>>,
-    #[account(mut, has_one = market, constraint = position.owner == claimant.key() @ LynxError::Unauthorized)]
+    #[account(mut, has_one = market)]
     pub position: Box<Account<'info, UserPosition>>,
     // Same PDA derivation as in BuyPositionLynxWithBurn, pinned to this market via seeds
     // instead of being validated only by mint+owner.
@@ -2405,7 +2490,14 @@ pub struct ClaimMarketLynx<'info> {
         constraint = market_lynx_vault.mint == config.lynx_mint @ LynxError::InvalidCurrency,
     )]
     pub market_lynx_vault: Box<Account<'info, TokenAccount>>,
-    #[account(mut, constraint = claimant_lynx_account.mint == config.lynx_mint @ LynxError::InvalidCurrency)]
+    // Ahora que cualquiera puede lanzar el cobro, la cuenta de destino tiene que
+    // ser del dueño de la posición: antes lo garantizaba que firmara el propio
+    // dueño; sin esta comprobación quien lo lanzara podría desviar el premio.
+    #[account(
+        mut,
+        constraint = claimant_lynx_account.mint == config.lynx_mint @ LynxError::InvalidCurrency,
+        constraint = claimant_lynx_account.owner == position.owner @ LynxError::Unauthorized
+    )]
     pub claimant_lynx_account: Box<Account<'info, TokenAccount>>,
     #[account(
         mut,
@@ -2413,7 +2505,10 @@ pub struct ClaimMarketLynx<'info> {
         constraint = treasury_lynx_account.owner == config.treasury @ LynxError::Unauthorized
     )]
     pub treasury_lynx_account: Box<Account<'info, TokenAccount>>,
-    pub claimant: Signer<'info>,
+    // Igual que en ClaimMarketSol: lanzable por cualquiera, fijado al dueño.
+    /// CHECK: must be the position owner.
+    #[account(address = position.owner @ LynxError::Unauthorized)]
+    pub claimant: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token>,
 }
 
@@ -2465,11 +2560,19 @@ pub struct MintLynxDistribution<'info> {
     pub config: Box<Account<'info, ProtocolConfig>>,
     #[account(seeds = [b"market", market.id.to_le_bytes().as_ref()], bump = market.bump)]
     pub market: Box<Account<'info, Market>>,
-    #[account(mut, has_one = market, constraint = position.owner == payer.key() @ LynxError::Unauthorized)]
+    // El reparto de LYNX lo puede lanzar cualquiera (el automatismo lo hace por
+    // cada participante): el LYNX solo puede ir a la cuenta del dueño de la
+    // posición (ver holder_lynx_account) y el ratio quedó congelado al resolver,
+    // así que ni el momento ni quien lo lance cambian nada.
+    #[account(mut, has_one = market)]
     pub position: Box<Account<'info, UserPosition>>,
     #[account(mut, address = config.lynx_mint)]
     pub lynx_mint: Box<Account<'info, Mint>>,
-    #[account(mut, constraint = holder_lynx_account.mint == config.lynx_mint @ LynxError::InvalidCurrency)]
+    #[account(
+        mut,
+        constraint = holder_lynx_account.mint == config.lynx_mint @ LynxError::InvalidCurrency,
+        constraint = holder_lynx_account.owner == position.owner @ LynxError::Unauthorized
+    )]
     pub holder_lynx_account: Box<Account<'info, TokenAccount>>,
     #[account(
         mut,
@@ -2477,8 +2580,13 @@ pub struct MintLynxDistribution<'info> {
         constraint = treasury_lynx_account.owner == config.treasury @ LynxError::Unauthorized
     )]
     pub treasury_lynx_account: Box<Account<'info, TokenAccount>>,
+    // La cuenta canónica de la venta inicial (ver init_initial_sale_lynx_account):
+    // una dirección fija, para que la emisión no se reparta entre cuentas
+    // arbitrarias de la tesorería.
     #[account(
         mut,
+        seeds = [b"initial_sale_lynx"],
+        bump,
         constraint = initial_sale_lynx_account.mint == config.lynx_mint @ LynxError::InvalidCurrency,
         constraint = initial_sale_lynx_account.owner == config.treasury @ LynxError::Unauthorized
     )]
@@ -2656,6 +2764,54 @@ pub struct CancelDuel<'info> {
     pub duel: Account<'info, Duel>,
     #[account(mut, seeds = [b"duel_vault", duel.key().as_ref()], bump = duel_vault.bump)]
     pub duel_vault: Account<'info, DuelVault>,
+}
+
+#[derive(Accounts)]
+pub struct ExpireDuel<'info> {
+    // Necesario para liberar protocol_duel_exposure al expirar un 1v1vP.
+    #[account(mut, seeds = [b"config"], bump = config.bump)]
+    pub config: Box<Account<'info, ProtocolConfig>>,
+    #[account(
+        mut,
+        seeds = [b"duel", duel.parent_market.as_ref(), duel.creator.as_ref(), duel.id.to_le_bytes().as_ref()],
+        bump = duel.bump
+    )]
+    pub duel: Box<Account<'info, Duel>>,
+    #[account(
+        seeds = [b"market", parent_market.id.to_le_bytes().as_ref()],
+        bump = parent_market.bump,
+        constraint = parent_market.key() == duel.parent_market @ LynxError::InvalidStatus
+    )]
+    pub parent_market: Box<Account<'info, Market>>,
+    #[account(mut, seeds = [b"duel_vault", duel.key().as_ref()], bump = duel_vault.bump)]
+    pub duel_vault: Box<Account<'info, DuelVault>>,
+    /// CHECK: the refund always goes to the duel's creator.
+    #[account(mut, address = duel.creator @ LynxError::Unauthorized)]
+    pub creator: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct InitInitialSaleLynxAccount<'info> {
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Box<Account<'info, ProtocolConfig>>,
+    #[account(address = config.lynx_mint)]
+    pub lynx_mint: Box<Account<'info, Mint>>,
+    /// CHECK: only the owner of the new token account; pinned to config.treasury.
+    #[account(address = config.treasury)]
+    pub treasury: UncheckedAccount<'info>,
+    #[account(
+        init,
+        payer = payer,
+        seeds = [b"initial_sale_lynx"],
+        bump,
+        token::mint = lynx_mint,
+        token::authority = treasury,
+    )]
+    pub initial_sale_lynx_account: Box<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

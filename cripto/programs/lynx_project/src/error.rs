@@ -130,4 +130,10 @@ pub enum LynxError {
     InvalidProposalDuration,
     #[msg("Your stake must predate the proposal to vote (anti flash-stake)")]
     StakeTooRecentToVote,
+    // Añadido AL FINAL a propósito: el código de cada error es 6000 + su
+    // posición, así que insertarlo en medio cambiaría los códigos existentes.
+    #[msg("This duel can still be accepted: it has not expired and its market is still open")]
+    DuelNotExpired,
+    #[msg("A market's result must be decided by the protocol multisig: its oracle has to be the multisig address")]
+    OracleMustBeMultisig,
 }

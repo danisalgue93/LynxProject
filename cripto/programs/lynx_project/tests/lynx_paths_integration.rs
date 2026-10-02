@@ -209,7 +209,8 @@ async fn lynx_winner_is_paid_and_treasury_takes_its_fee() {
 
     let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
     let mut tx = Transaction::new_with_payer(&[ix], Some(&ctx.payer.pubkey()));
-    tx.sign(&[&ctx.payer, &claimant], blockhash);
+    // claim_market_lynx no longer requires the winner's signature (see ClaimMarketLynx).
+    tx.sign(&[&ctx.payer], blockhash);
 
     // Pre-C-02-fix this reverts with MathOverflow. A real BPF stack fault from
     // the +72-byte try_accounts frame would also surface here.
@@ -343,7 +344,9 @@ async fn lynx_loser_cannot_claim() {
 
     let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
     let mut tx = Transaction::new_with_payer(&[ix], Some(&ctx.payer.pubkey()));
-    tx.sign(&[&ctx.payer, &loser], blockhash);
+    // Signed by a third party, as the keeper would: the rejection must come from
+    // the program (LosingPosition), not from a missing signature.
+    tx.sign(&[&ctx.payer], blockhash);
 
     assert!(
         ctx.banks_client.process_transaction(tx).await.is_err(),

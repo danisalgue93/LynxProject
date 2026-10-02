@@ -75,7 +75,7 @@ async fn run_dispute(signer: &Keypair, signer_is_member: bool) -> Result<(), sol
         lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0,
     });
     let mut ctx = pt.start_with_context().await;
-    // Well inside the 24h dispute window.
+    // 100 s after the proposal.
     set_clock(&mut ctx, 5, BASE_TS + 100).await;
 
     let ix = Instruction {
@@ -99,9 +99,16 @@ async fn run_dispute(signer: &Keypair, signer_is_member: bool) -> Result<(), sol
 }
 
 #[tokio::test]
-async fn a_multisig_signer_can_dispute_within_the_window() {
+async fn disputes_are_off_while_resolution_is_instant() {
+    // DISPUTE_WINDOW_SECONDS = 0: la ventana se cierra en el mismo instante en
+    // que se abre, así que ni un firmante de la multifirma puede frenar ya un
+    // resultado propuesto. Si se vuelve a abrir la ventana, esta prueba vuelve a
+    // ser «un firmante puede disputar dentro de la ventana».
     let signer = Keypair::new();
-    run_dispute(&signer, true).await.expect("a multisig signer must be able to dispute");
+    assert!(
+        run_dispute(&signer, true).await.is_err(),
+        "with instant resolution there is no window left to dispute in"
+    );
 }
 
 #[tokio::test]

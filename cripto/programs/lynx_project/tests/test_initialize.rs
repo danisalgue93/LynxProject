@@ -67,8 +67,11 @@ fn mint_ratio_tiers_are_strictly_decreasing() {
 }
 
 #[test]
-fn dispute_window_is_24_hours() {
-    assert_eq!(DISPUTE_WINDOW_SECONDS, 86_400);
+fn resolution_is_instant() {
+    // Decisión de producto: el administrador resuelve y, en la misma
+    // transacción, se reparte el bote (ver constants.rs). Si algún día se vuelve
+    // a dar margen de disputa, esta prueba tiene que cambiar a la vez.
+    assert_eq!(DISPUTE_WINDOW_SECONDS, 0);
 }
 
 #[test]

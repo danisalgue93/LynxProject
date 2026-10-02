@@ -50,12 +50,20 @@ pub const SUPPLY_SNAPSHOT_INTERVAL_SECONDS: i64 = 3_600;
 // disputada por cualquiera de los firmantes del multisig antes de que los
 // fondos se muevan de verdad. Mientras el mercado esta en PendingResolution
 // ningun claim/payout ocurre todavia.
-pub const DISPUTE_WINDOW_SECONDS: i64 = 86_400; // 24 horas
+// Solo afecta a la vía del oráculo (propose_resolution + finalize_resolution).
+// Los mercados se resuelven con las dos firmas de la firma múltiple
+// (execute_resolve_market_admin, al instante) y create_market obliga a que su
+// oráculo sea la propia firma múltiple, que no puede firmar: la vía del oráculo
+// solo queda para mercados creados antes de esa regla. Con 0, dispute_resolution
+// queda desactivada y finalize_resolution puede ir justo detrás de
+// propose_resolution (antes era 86_400 = 24 h).
+pub const DISPUTE_WINDOW_SECONDS: i64 = 0;
 
-// Una vez que una propuesta de gobernanza (transfer_admin, pausa, resolucion
-// admin de fallback, etc.) alcanza el umbral de aprobaciones, hay que esperar
-// este timelock antes de poder ejecutarla, para dar visibilidad publica antes
-// de que surta efecto.
+// Una vez que una propuesta de gobernanza (transfer_admin, pausa, cambio de
+// firmantes, etc.) alcanza el umbral de aprobaciones, hay que esperar este
+// timelock antes de poder ejecutarla, para dar visibilidad publica antes de que
+// surta efecto. NO se aplica a la resolución de mercados (ResolveMarketAdmin),
+// que se ejecuta en cuanto confirma el segundo firmante.
 pub const GOVERNANCE_EXECUTION_DELAY_SECONDS: i64 = 3_600; // 1 hora
 
 // Numero maximo de firmantes soportados por el multisig on-chain (tamano fijo

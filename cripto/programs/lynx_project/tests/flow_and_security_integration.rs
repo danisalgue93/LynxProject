@@ -1,10 +1,11 @@
 //! Two end-to-end proofs against the real compiled program:
 //!
 //!  1. `full_market_lifecycle_pays_the_winner` — drives the entire SOL market
-//!     lifecycle as real transactions (create → buy → cut off → propose →
-//!     finalize → claim), advancing the on-chain clock through the cutoff,
-//!     resolve, and 24h dispute window. Proves the intermediate instructions
-//!     wire together and the winner is actually paid.
+//!     lifecycle as real transactions, exactly as production does it: create
+//!     (its oracle must be the multisig) → buy → cut off → one multisig signer
+//!     proposes the result → the other confirms it (approve + execute in one
+//!     transaction, resolved at once) → claim. Proves the instructions wire
+//!     together and the winner is actually paid.
 //!
 //!  2. `protocol_duel_rejects_foreign_lynx_account` — proves the C-04 fix: a
 //!     LYNX prize can no longer be redirected to an attacker's token account.
@@ -14,10 +15,11 @@
 //!     the creator. The added `owner == duel.creator` constraint must now reject it.
 
 use anchor_lang::{AccountSerialize, InstructionData, ToAccountMetas};
-use lynx_project::constants::{DISPUTE_WINDOW_SECONDS, MAX_PROTOCOL_DUEL_EXPOSURE_LAMPORTS};
+use lynx_project::constants::MAX_PROTOCOL_DUEL_EXPOSURE_LAMPORTS;
+use lynx_project::error::LynxError;
 use lynx_project::state::{
-    Currency, Duel, DuelStatus, DuelType, Market, MarketStatus, Outcome, ProtocolConfig,
-    RewardsVault,
+    Currency, Duel, DuelStatus, DuelType, GovernanceAction, Market, MarketStatus, Multisig, Outcome,
+    ProtocolConfig, RewardsVault,
 };
 use solana_program_test::{BanksClientError, ProgramTest, ProgramTestContext};
 use solana_sdk::{
@@ -163,7 +165,8 @@ fn seed_config(admin: Pubkey, treasury: Pubkey, lynx_mint: Pubkey) -> ProtocolCo
 async fn full_market_lifecycle_pays_the_winner() {
     let pid = program_id();
     let admin = Keypair::new();
-    let oracle = Keypair::new();
+    // Second multisig signer (like CeN6… next to the admin's 9Jga…).
+    let second_signer = Keypair::new();
     let treasury = Keypair::new();
     let winner = Keypair::new(); // bets YES, should be paid
     let loser = Keypair::new(); // bets NO
@@ -183,7 +186,14 @@ async fn full_market_lifecycle_pays_the_winner() {
     pt.add_account(config, program_account(account_bytes(&seed_config(admin.pubkey(), treasury.pubkey(), Pubkey::new_unique())), 0));
     pt.add_account(rewards_vault, program_account(account_bytes(&RewardsVault { bump: rewards_vault_pda().1 }), 0));
     pt.add_account(admin.pubkey(), funded_wallet(10 * LAMPORTS_PER_SOL));
-    pt.add_account(oracle.pubkey(), funded_wallet(LAMPORTS_PER_SOL));
+    // 2-of-2 multisig: the admin and the second signer.
+    let (multisig, multisig_bump) = Pubkey::find_program_address(&[b"multisig", config.as_ref()], &pid);
+    let mut signers = [Pubkey::default(); 5];
+    signers[0] = admin.pubkey();
+    signers[1] = second_signer.pubkey();
+    pt.add_account(multisig, program_account(account_bytes(&Multisig {
+        config, signers, signer_count: 2, threshold: 2, proposal_seq: 0, bump: multisig_bump,
+    }), 0));
     pt.add_account(treasury.pubkey(), funded_wallet(LAMPORTS_PER_SOL));
     pt.add_account(winner.pubkey(), funded_wallet(15 * LAMPORTS_PER_SOL));
     pt.add_account(loser.pubkey(), funded_wallet(15 * LAMPORTS_PER_SOL));
@@ -204,11 +214,11 @@ async fn full_market_lifecycle_pays_the_winner() {
     // 1. create_market (admin)
     process(&mut ctx, Instruction {
         program_id: pid,
-        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: admin.pubkey(), system_program: system_program::id() }.to_account_metas(None),
+        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: admin.pubkey(), system_program: system_program::id(), multisig }.to_account_metas(None),
         data: lynx_project::instruction::CreateMarket {
             market_id,
             title: "BTC > 100k".to_string(),
-            oracle_authority: oracle.pubkey(),
+            oracle_authority: multisig,
             cutoff_ts,
             resolve_ts,
             currency: Currency::SOL,
@@ -257,21 +267,37 @@ async fn full_market_lifecycle_pays_the_winner() {
         data: lynx_project::instruction::CutOffMarket {}.data(),
     }, &[]).await;
 
-    // 4. oracle proposes YES at resolve_ts
+    // 4. at resolve_ts one multisig signer proposes YES…
     set_clock(&mut ctx, 20, resolve_ts).await;
+    let (proposal, _) = Pubkey::find_program_address(&[b"gov_proposal", multisig.as_ref(), &0u64.to_le_bytes()], &pid);
     process(&mut ctx, Instruction {
         program_id: pid,
-        accounts: lynx_project::accounts::ProposeResolution { config, market: market_pda, supply_twap, oracle_authority: oracle.pubkey() }.to_account_metas(None),
-        data: lynx_project::instruction::ProposeResolution { result: Outcome::Yes }.data(),
-    }, &[&oracle]).await;
+        accounts: lynx_project::accounts::ProposeAction { config, multisig, proposal, proposer: admin.pubkey(), system_program: system_program::id() }.to_account_metas(None),
+        data: lynx_project::instruction::ProposeAction {
+            action: GovernanceAction::ResolveMarketAdmin { market: market_pda, result: Outcome::Yes },
+        }.data(),
+    }, &[&admin]).await;
 
-    // 5. finalize after the 24h dispute window elapses
-    set_clock(&mut ctx, 30, resolve_ts + DISPUTE_WINDOW_SECONDS + 1).await;
-    process(&mut ctx, Instruction {
-        program_id: pid,
-        accounts: lynx_project::accounts::FinalizeResolution { config, market: market_pda, vault: vault_pda, rewards_vault, treasury: treasury.pubkey() }.to_account_metas(None),
-        data: lynx_project::instruction::FinalizeResolution {}.data(),
-    }, &[]).await;
+    // 5. …and the other confirms it: approve + execute in ONE transaction, so the
+    //    market is resolved at once (no timelock, no dispute window).
+    {
+        let approve = Instruction {
+            program_id: pid,
+            accounts: lynx_project::accounts::ApproveAction { config, multisig, proposal, signer: second_signer.pubkey() }.to_account_metas(None),
+            data: lynx_project::instruction::ApproveAction {}.data(),
+        };
+        let execute = Instruction {
+            program_id: pid,
+            accounts: lynx_project::accounts::ExecuteResolveMarketAdmin {
+                config, multisig, proposal, supply_twap, market: market_pda, vault: vault_pda, rewards_vault, treasury: treasury.pubkey(),
+            }.to_account_metas(None),
+            data: lynx_project::instruction::ExecuteResolveMarketAdmin {}.data(),
+        };
+        let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
+        let mut tx = Transaction::new_with_payer(&[approve, execute], Some(&ctx.payer.pubkey()));
+        tx.sign(&[&ctx.payer, &second_signer], blockhash);
+        ctx.banks_client.process_transaction(tx).await.expect("the second signature must resolve the market");
+    }
 
     // 6. winner claims
     let before = ctx.banks_client.get_balance(winner.pubkey()).await.unwrap();
@@ -279,12 +305,122 @@ async fn full_market_lifecycle_pays_the_winner() {
         program_id: pid,
         accounts: lynx_project::accounts::ClaimMarketSol { market: market_pda, vault: vault_pda, position: winner_pos, claimant: winner.pubkey() }.to_account_metas(None),
         data: lynx_project::instruction::ClaimMarketSol {}.data(),
-    }, &[&winner]).await;
+    // claim_market_sol no longer needs the winner's signature: the payout is
+    // pinned to the position owner, so anyone (the automatic-payout keeper) can
+    // submit it. Only the test payer signs.
+    }, &[]).await;
     let after = ctx.banks_client.get_balance(winner.pubkey()).await.unwrap();
 
     // Pool 20 SOL, YES side = winner's 10 SOL. payout_pool = 90% * 20 = 18 SOL,
     // winner is sole YES staker → gets all 18 SOL.
     assert_eq!(after - before, 18 * LAMPORTS_PER_SOL, "winner must receive 18 SOL through the full lifecycle");
+}
+
+/// Every market's result is decided by the multisig: create_market must refuse
+/// any oracle other than the multisig address. Otherwise the admin key alone
+/// could name itself oracle and resolve the market with propose_resolution,
+/// skipping the second signature.
+#[tokio::test]
+async fn create_market_refuses_an_oracle_other_than_the_multisig() {
+    let pid = program_id();
+    let admin = Keypair::new();
+    let (config, _) = config_pda();
+    let market_id: u64 = 43;
+    let (market_pda, _) = Pubkey::find_program_address(&[b"market", &market_id.to_le_bytes()], &pid);
+    let (vault_pda, _) = Pubkey::find_program_address(&[b"vault", market_pda.as_ref()], &pid);
+    let (multisig, _) = Pubkey::find_program_address(&[b"multisig", config.as_ref()], &pid);
+
+    let mut pt = ProgramTest::new("lynx_project", pid, None);
+    pt.add_account(config, program_account(account_bytes(&seed_config(admin.pubkey(), Pubkey::new_unique(), Pubkey::new_unique())), 0));
+    pt.add_account(admin.pubkey(), funded_wallet(10 * LAMPORTS_PER_SOL));
+    let mut ctx = pt.start_with_context().await;
+    let base_ts: i64 = 1_700_000_000;
+    set_clock(&mut ctx, 3, base_ts).await;
+
+    let ix = Instruction {
+        program_id: pid,
+        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: admin.pubkey(), system_program: system_program::id(), multisig }.to_account_metas(None),
+        data: lynx_project::instruction::CreateMarket {
+            market_id,
+            title: "Oracle = admin".to_string(),
+            oracle_authority: admin.pubkey(),
+            cutoff_ts: base_ts + 3_600,
+            resolve_ts: base_ts + 7_200,
+            currency: Currency::SOL,
+            is_ternary: false,
+        }.data(),
+    };
+    let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
+    let mut tx = Transaction::new_with_payer(&[ix], Some(&ctx.payer.pubkey()));
+    tx.sign(&[&ctx.payer, &admin], blockhash);
+    match ctx.banks_client.process_transaction(tx).await.expect_err("an admin-chosen oracle must be refused") {
+        BanksClientError::TransactionError(TransactionError::InstructionError(_, InstructionError::Custom(code))) =>
+            assert_eq!(code, u32::from(LynxError::OracleMustBeMultisig)),
+        other => panic!("expected OracleMustBeMultisig, got: {other:?}"),
+    }
+}
+
+/// Creates a market signed by `creator` in a protocol whose config.admin is
+/// `admin` and whose 2-of-2 multisig is (admin, second). Returns the result.
+async fn create_market_as(creator_is: &str) -> Result<(), BanksClientError> {
+    let pid = program_id();
+    let admin = Keypair::new();
+    let second = Keypair::new();
+    let stranger = Keypair::new();
+    let (config, _) = config_pda();
+    let (multisig, multisig_bump) = Pubkey::find_program_address(&[b"multisig", config.as_ref()], &pid);
+    let market_id: u64 = 44;
+    let (market_pda, _) = Pubkey::find_program_address(&[b"market", &market_id.to_le_bytes()], &pid);
+    let (vault_pda, _) = Pubkey::find_program_address(&[b"vault", market_pda.as_ref()], &pid);
+
+    let mut pt = ProgramTest::new("lynx_project", pid, None);
+    pt.add_account(config, program_account(account_bytes(&seed_config(admin.pubkey(), Pubkey::new_unique(), Pubkey::new_unique())), 0));
+    let mut signers = [Pubkey::default(); 5];
+    signers[0] = admin.pubkey();
+    signers[1] = second.pubkey();
+    pt.add_account(multisig, program_account(account_bytes(&Multisig {
+        config, signers, signer_count: 2, threshold: 2, proposal_seq: 0, bump: multisig_bump,
+    }), 0));
+    let creator = match creator_is { "admin" => admin, "second" => second, _ => stranger };
+    pt.add_account(creator.pubkey(), funded_wallet(10 * LAMPORTS_PER_SOL));
+    let mut ctx = pt.start_with_context().await;
+    let base_ts: i64 = 1_700_000_000;
+    set_clock(&mut ctx, 3, base_ts).await;
+
+    let ix = Instruction {
+        program_id: pid,
+        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: creator.pubkey(), system_program: system_program::id(), multisig }.to_account_metas(None),
+        data: lynx_project::instruction::CreateMarket {
+            market_id,
+            title: "Created by a multisig signer".to_string(),
+            oracle_authority: multisig,
+            cutoff_ts: base_ts + 3_600,
+            resolve_ts: base_ts + 3_601,
+            currency: Currency::SOL,
+            is_ternary: false,
+        }.data(),
+    };
+    let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
+    let mut tx = Transaction::new_with_payer(&[ix], Some(&ctx.payer.pubkey()));
+    tx.sign(&[&ctx.payer, &creator], blockhash);
+    ctx.banks_client.process_transaction(tx).await
+}
+
+/// Both admin wallets (the multisig signers) can create markets, not only
+/// config.admin; creating moves no money, the result still needs both.
+#[tokio::test]
+async fn both_admin_wallets_can_create_markets() {
+    create_market_as("admin").await.expect("config.admin creates markets");
+    create_market_as("second").await.expect("the other multisig signer creates markets too");
+}
+
+#[tokio::test]
+async fn a_wallet_outside_the_multisig_cannot_create_markets() {
+    match create_market_as("stranger").await.expect_err("a stranger must not create markets") {
+        BanksClientError::TransactionError(TransactionError::InstructionError(_, InstructionError::Custom(code))) =>
+            assert_eq!(code, u32::from(LynxError::Unauthorized)),
+        other => panic!("expected Unauthorized, got: {other:?}"),
+    }
 }
 
 #[tokio::test]

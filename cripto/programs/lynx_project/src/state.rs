@@ -102,9 +102,11 @@ pub enum GovernanceAction {
     AddSigner { signer: Pubkey },
     RemoveSigner { signer: Pubkey },
     SetThreshold { threshold: u8 },
-    // Resolucion de fallback cuando el oraculo nunca propuso un resultado
-    // dentro de ORACLE_TIMEOUT_SECONDS. Requiere multisig completo en vez de
-    // una sola clave admin (ver C3 del informe de auditoria).
+    // Resolución a mano de un mercado: un firmante propone el resultado y, en
+    // cuanto otro lo confirma (umbral alcanzado), se ejecuta al momento con
+    // execute_resolve_market_admin. Cualquier otro firmante puede rechazarla
+    // con cancel_proposal. Requiere multisig completo en vez de una sola clave
+    // admin (ver C3 del informe de auditoria).
     ResolveMarketAdmin { market: Pubkey, result: Outcome },
 }
 
@@ -126,7 +128,8 @@ pub struct GovernanceProposal {
     pub approval_count: u8,
     // 0 mientras no se alcanza el umbral; en cuanto approval_count >=
     // threshold se fija a `now` una sola vez, arrancando el timelock de
-    // GOVERNANCE_EXECUTION_DELAY_SECONDS antes de poder ejecutar.
+    // GOVERNANCE_EXECUTION_DELAY_SECONDS antes de poder ejecutar (salvo
+    // ResolveMarketAdmin, que se ejecuta sin esperar).
     pub threshold_reached_ts: i64,
     pub executed: bool,
     pub cancelled: bool,

@@ -10,12 +10,13 @@
 //! rounding dust — not a whole participant's un-emitted share — reaches treasury.
 
 use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData, ToAccountMetas};
+use lynx_project::error::LynxError;
 use lynx_project::state::{Currency, Market, MarketStatus, Outcome, ProtocolConfig, UserPosition};
-use solana_program_test::ProgramTest;
+use solana_program_test::{BanksClientError, ProgramTest};
 use solana_sdk::{
-    account::Account, instruction::Instruction, native_token::LAMPORTS_PER_SOL,
+    account::Account, instruction::{Instruction, InstructionError}, native_token::LAMPORTS_PER_SOL,
     program_option::COption, program_pack::Pack, pubkey::Pubkey, rent::Rent,
-    signature::{Keypair, Signer}, transaction::Transaction,
+    signature::{Keypair, Signer}, transaction::{Transaction, TransactionError},
 };
 use std::str::FromStr;
 
@@ -44,9 +45,34 @@ fn spl_mint(authority: Pubkey) -> Account {
 fn token_amount(a: &Account) -> u64 { spl_token::state::Account::unpack(&a.data).unwrap().amount }
 fn mint_supply(a: &Account) -> u64 { spl_token::state::Mint::unpack(&a.data).unwrap().supply }
 
-/// Runs mint_lynx_distribution for a single position and returns
-/// (holder, treasury, initial_sale, config.total_lynx_supply, mint.supply).
+/// Runs mint_lynx_distribution for a single position, submitted by its owner,
+/// and returns (holder, treasury, initial_sale, config.total_lynx_supply, mint.supply).
 async fn run_distribution(pool_total: u64, position_amount: u64) -> (u64, u64, u64, u64, u64) {
+    try_distribution(pool_total, position_amount, Crank::Owner, HolderAccount::Owner)
+        .await
+        .expect("participant must be able to mint their LYNX distribution")
+}
+
+/// Who submits mint_lynx_distribution.
+#[derive(Clone, Copy, PartialEq)]
+enum Crank {
+    Owner,
+    ThirdParty,
+}
+
+/// Whose token account is passed to receive the participant's 30%.
+#[derive(Clone, Copy, PartialEq)]
+enum HolderAccount {
+    Owner,
+    SomeoneElse,
+}
+
+async fn try_distribution(
+    pool_total: u64,
+    position_amount: u64,
+    crank: Crank,
+    holder_account: HolderAccount,
+) -> Result<(u64, u64, u64, u64, u64), BanksClientError> {
     let market_id: u64 = 1;
     let holder = Keypair::new();
     let treasury_owner = Pubkey::new_unique();
@@ -81,14 +107,19 @@ async fn run_distribution(pool_total: u64, position_amount: u64) -> (u64, u64, u
     };
     let holder_lynx = Pubkey::new_unique();
     let treasury_lynx = Pubkey::new_unique();
-    let sale_lynx = Pubkey::new_unique();
+    // mint_lynx_distribution now pins the initial-sale account to its PDA.
+    let sale_lynx = Pubkey::find_program_address(&[b"initial_sale_lynx"], &pid()).0;
 
     let mut pt = ProgramTest::new("lynx_project", pid(), None);
     pt.add_account(config_pda, racct(bytes(&config)));
     pt.add_account(market_pda, racct(bytes(&market)));
     pt.add_account(position_pda, racct(bytes(&position)));
     pt.add_account(lynx_mint, spl_mint(config_pda));
-    pt.add_account(holder_lynx, spl_token_account(lynx_mint, holder.pubkey()));
+    let holder_lynx_owner = match holder_account {
+        HolderAccount::Owner => holder.pubkey(),
+        HolderAccount::SomeoneElse => Pubkey::new_unique(),
+    };
+    pt.add_account(holder_lynx, spl_token_account(lynx_mint, holder_lynx_owner));
     pt.add_account(treasury_lynx, spl_token_account(lynx_mint, treasury_owner));
     pt.add_account(sale_lynx, spl_token_account(lynx_mint, treasury_owner));
     let mut ctx = pt.start_with_context().await;
@@ -96,30 +127,36 @@ async fn run_distribution(pool_total: u64, position_amount: u64) -> (u64, u64, u
         lamports: LAMPORTS_PER_SOL, data: vec![], owner: solana_sdk::system_program::id(), executable: false, rent_epoch: 0,
     }.into());
 
+    // Crank::ThirdParty models the automatic-payout keeper: a signer that is NOT
+    // the position owner.
+    let submitter = match crank {
+        Crank::Owner => holder.insecure_clone(),
+        Crank::ThirdParty => Keypair::new(),
+    };
     let ix = Instruction {
         program_id: pid(),
         accounts: lynx_project::accounts::MintLynxDistribution {
             config: config_pda, market: market_pda, position: position_pda, lynx_mint,
             holder_lynx_account: holder_lynx, treasury_lynx_account: treasury_lynx,
-            initial_sale_lynx_account: sale_lynx, payer: holder.pubkey(), token_program: spl_token::id(),
+            initial_sale_lynx_account: sale_lynx, payer: submitter.pubkey(), token_program: spl_token::id(),
         }.to_account_metas(None),
         data: lynx_project::instruction::MintLynxDistribution {}.data(),
     };
     let bh = ctx.banks_client.get_latest_blockhash().await.unwrap();
     let mut tx = Transaction::new_with_payer(&[ix], Some(&ctx.payer.pubkey()));
-    tx.sign(&[&ctx.payer, &holder], bh);
-    ctx.banks_client.process_transaction(tx).await.expect("participant must be able to mint their LYNX distribution");
+    tx.sign(&[&ctx.payer, &submitter], bh);
+    ctx.banks_client.process_transaction(tx).await?;
 
     let cfg = ProtocolConfig::try_deserialize(&mut ctx.banks_client.get_account(config_pda).await.unwrap().unwrap().data.as_slice()).unwrap();
     let pos = UserPosition::try_deserialize(&mut ctx.banks_client.get_account(position_pda).await.unwrap().unwrap().data.as_slice()).unwrap();
     assert!(pos.lynx_minted, "position must be flagged so it cannot mint twice");
-    (
+    Ok((
         token_amount(&ctx.banks_client.get_account(holder_lynx).await.unwrap().unwrap()),
         token_amount(&ctx.banks_client.get_account(treasury_lynx).await.unwrap().unwrap()),
         token_amount(&ctx.banks_client.get_account(sale_lynx).await.unwrap().unwrap()),
         cfg.total_lynx_supply,
         mint_supply(&ctx.banks_client.get_account(lynx_mint).await.unwrap().unwrap()),
-    )
+    ))
 }
 
 #[tokio::test]
@@ -147,4 +184,41 @@ async fn fractional_participant_only_mints_its_own_prorated_share() {
     assert_eq!(treasury, 200_000, "treasury gets its 10% share plus any true rounding dust, not the un-emitted remainder");
     assert_eq!(supply, 2_000_000, "config supply grows only by this position's prorated emission");
     assert_eq!(mint, 2_000_000, "mint supply grows only by this position's prorated emission");
+}
+
+// ---- permissionless distribution (automatic-payout keeper) ----------------
+//
+// mint_lynx_distribution no longer needs the participant's signature, so the
+// keeper can run it for everyone. The participant's 30% must still only ever
+// land in the position owner's own token account.
+
+#[tokio::test]
+async fn anyone_can_trigger_the_distribution_and_the_lynx_reaches_the_participant() {
+    let (holder, treasury, sale, _, _) =
+        try_distribution(10 * LAMPORTS_PER_SOL, 10 * LAMPORTS_PER_SOL, Crank::ThirdParty, HolderAccount::Owner)
+            .await
+            .expect("the automatic-payout keeper must be able to run the distribution for a participant");
+    assert_eq!(
+        (holder, sale, treasury),
+        (3_000_000, 6_000_000, 1_000_000),
+        "same 30/60/10 split as when the participant submits it"
+    );
+}
+
+#[tokio::test]
+async fn the_participant_share_cannot_be_redirected() {
+    let err = try_distribution(
+        10 * LAMPORTS_PER_SOL,
+        10 * LAMPORTS_PER_SOL,
+        Crank::ThirdParty,
+        HolderAccount::SomeoneElse,
+    )
+    .await
+    .expect_err("the participant's 30% must only ever land in the position owner's token account");
+    match err {
+        BanksClientError::TransactionError(TransactionError::InstructionError(_, InstructionError::Custom(code))) => {
+            assert_eq!(code, u32::from(LynxError::Unauthorized))
+        }
+        other => panic!("expected Unauthorized, got: {other:?}"),
+    }
 }
