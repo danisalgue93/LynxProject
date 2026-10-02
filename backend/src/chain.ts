@@ -17,9 +17,24 @@
  * ese motor al modelo on-chain-is-truth que los mercados ya usan).
  */
 
-import { Connection, PublicKey, Transaction, TransactionInstruction, Keypair, sendAndConfirmTransaction } from '@solana/web3.js';
-import { TOKEN_PROGRAM_ID, getAssociatedTokenAddress, createAssociatedTokenAccountInstruction } from '@solana/spl-token';
+import {
+  Connection,
+  PublicKey,
+  Transaction,
+  TransactionInstruction,
+  Keypair,
+  SystemProgram,
+  ComputeBudgetProgram,
+  sendAndConfirmTransaction,
+} from '@solana/web3.js';
+import {
+  TOKEN_PROGRAM_ID,
+  getAssociatedTokenAddress,
+  createAssociatedTokenAccountInstruction,
+  createAssociatedTokenAccountIdempotentInstruction,
+} from '@solana/spl-token';
 import bs58 from 'bs58';
+import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
 
 /**
@@ -58,7 +73,9 @@ const KEEPER_INTERVAL_MS = Number(process.env.CHAIN_KEEPER_INTERVAL_MS || 6_000)
 // Must match constants.rs::DISPUTE_WINDOW_SECONDS. The keeper only uses it to
 // decide when to *try* finalize_resolution; the program enforces the real
 // deadline, so a drift here delays the crank but can never finalize early.
-const DISPUTE_WINDOW_SECONDS = 86_400; // 24 h
+// 0 = resolución al instante: el panel ya finaliza en la misma transacción, y
+// esto solo recoge un mercado que se hubiera quedado propuesto sin finalizar.
+const DISPUTE_WINDOW_SECONDS = 0;
 
 // --- Indexado en vivo por WebSocket (preferido sobre el polling de
 // getProgramAccounts) ---
@@ -104,7 +121,48 @@ function getKeeperKeypair(): Keypair | null {
   return Keypair.fromSecretKey(bs58.decode(raw));
 }
 
-// --- Discriminadores (ver cripto/admin-panel/lib/solana.ts para como se calculan) ---
+// El nodo público de Solana limita las peticiones por IP. Una ronda del keeper
+// puede enviar decenas de transacciones seguidas (la primera tras arrancar
+// cerró 10 mercados de golpe), y confirmar cada una son varias llamadas más.
+// En ráfaga, el nodo empieza a responder 429 y una de esas respuestas, dentro
+// de web3.js, llegó a tumbar el servidor. Se espacian los envíos; con un nodo
+// de pago puede bajarse con CHAIN_KEEPER_TX_GAP_MS.
+const KEEPER_MIN_TX_GAP_MS = Number(process.env.CHAIN_KEEPER_TX_GAP_MS || 500);
+let lastKeeperTxAt = 0;
+
+// Reintentos del automatismo. Si una misma acción falla (un pago, un duelo, un
+// mercado…), no se repite en cada vuelta de 6 s para siempre: se espera cada vez
+// más (1 min, 2, 4… hasta 30 min). Así un caso que siempre falla no martillea el
+// nodo de Solana ni retrasa al resto; y si era un fallo pasajero, se reintenta solo.
+const KEEPER_RETRY_BASE_MS = 60_000;
+const KEEPER_RETRY_MAX_MS = 30 * 60_000;
+const keeperFailures = new Map<string, { count: number; nextTryAt: number }>();
+
+function keeperMayTry(key: string): boolean {
+  const failure = keeperFailures.get(key);
+  return !failure || Date.now() >= failure.nextTryAt;
+}
+
+function keeperFailed(key: string) {
+  const count = (keeperFailures.get(key)?.count ?? 0) + 1;
+  const waitMs = Math.min(KEEPER_RETRY_BASE_MS * 2 ** (count - 1), KEEPER_RETRY_MAX_MS);
+  keeperFailures.set(key, { count, nextTryAt: Date.now() + waitMs });
+}
+
+function keeperSucceeded(key: string) {
+  keeperFailures.delete(key);
+}
+async function keeperSend(conn: Connection, tx: Transaction, keeper: Keypair): Promise<string> {
+  const wait = lastKeeperTxAt + KEEPER_MIN_TX_GAP_MS - Date.now();
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  try {
+    return await sendAndConfirmTransaction(conn, tx, [keeper], { commitment: 'confirmed' });
+  } finally {
+    lastKeeperTxAt = Date.now();
+  }
+}
+
+// --- Discriminadores: sha256("account:<Struct>")[:8] (ver ixDisc más abajo para las instrucciones) ---
 const ACCOUNT_DISC = {
   market: Buffer.from([219, 190, 213, 55, 0, 227, 198, 154]),
   predictionOrder: Buffer.from([143, 114, 109, 86, 201, 242, 189, 215]),
@@ -114,9 +172,15 @@ const ACCOUNT_DISC = {
   daoProposal: Buffer.from([140, 16, 138, 15, 20, 224, 135, 137]),
 };
 
-// Discriminadores calculados como sha256("global:<nombre_instruccion>")[:8],
-// igual que en cripto/admin-panel/lib/solana.ts. Recalcular si cambian los
-// nombres de instruccion en lib.rs.
+// Discriminador Anchor de una instrucción: sha256("global:<nombre>")[:8].
+// Las instrucciones nuevas lo calculan en vez de copiar los 8 bytes a mano: un
+// byte mal copiado solo se descubre cuando la cadena rechaza la transacción.
+function ixDisc(name: string): Buffer {
+  return createHash('sha256').update(`global:${name}`).digest().subarray(0, 8);
+}
+
+// Discriminadores calculados como sha256("global:<nombre_instruccion>")[:8].
+// Recalcular si cambian los nombres de instruccion en lib.rs.
 const IX = {
   executePredictionLimitOrderSol: Buffer.from([56, 177, 97, 204, 12, 178, 243, 17]),
   executePredictionLimitOrderLynx: Buffer.from([247, 237, 45, 14, 53, 85, 90, 40]),
@@ -126,6 +190,12 @@ const IX = {
   finalizeDaoProposal: Buffer.from([76, 23, 122, 24, 113, 102, 12, 35]),
   cutOffMarket: Buffer.from([214, 244, 195, 23, 81, 244, 64, 75]),
   finalizeResolution: Buffer.from([191, 74, 94, 214, 45, 150, 152, 125]),
+  claimMarketSol: ixDisc('claim_market_sol'),
+  claimMarketLynx: ixDisc('claim_market_lynx'),
+  mintLynxDistribution: ixDisc('mint_lynx_distribution'),
+  expireDuel: ixDisc('expire_duel'),
+  initInitialSaleLynxAccount: ixDisc('init_initial_sale_lynx_account'),
+  executeResolveMarketAdmin: ixDisc('execute_resolve_market_admin'),
 };
 
 export type OnChainOutcome = 'Unresolved' | 'Yes' | 'No' | 'Draw';
@@ -387,6 +457,81 @@ export function decodeDaoProposal(pubkey: PublicKey, data: Buffer): IndexedDaoPr
   };
 }
 
+// --- Firma múltiple y propuestas de gobierno (sección «Administración») ---
+//
+// Un firmante de la firma múltiple propone el resultado de un mercado
+// (propose_action con ResolveMarketAdmin) y el otro lo confirma o lo rechaza
+// desde su Phantom. El servidor no firma nada de eso: lee de la cadena quiénes
+// son los firmantes y qué propuestas hay, para que la web enseñe a cada
+// administrador lo que le toca, y el automatismo ejecuta las que ya tienen las
+// dos firmas (ver executeApprovedResolutions).
+
+const MULTISIG_DISC = Buffer.from([224, 116, 121, 186, 68, 161, 79, 236]);
+const GOVERNANCE_PROPOSAL_DISC = Buffer.from([53, 107, 240, 190, 43, 73, 65, 143]);
+// Índice de ResolveMarketAdmin en el enum GovernanceAction de state.rs.
+const RESOLVE_MARKET_ADMIN_VARIANT = 5;
+
+export type MultisigInfo = { address: string; signers: string[]; threshold: number; proposalSeq: string };
+
+export type DecodedGovernanceProposal = {
+  pubkey: string;
+  proposer: string;
+  actionVariant: number;
+  market: string | null; // solo en ResolveMarketAdmin
+  result: OnChainOutcome | null; // solo en ResolveMarketAdmin
+  approvals: string[];
+  thresholdReachedTs: number;
+  executed: boolean;
+  cancelled: boolean;
+  createdTs: number;
+  expiresTs: number;
+};
+
+export function decodeMultisig(data: Buffer): Omit<MultisigInfo, 'address'> {
+  const r = new Reader(data);
+  r.pubkey(); // config
+  const signers: string[] = [];
+  for (let i = 0; i < 5; i++) signers.push(r.pubkey().toBase58());
+  const signerCount = r.u8();
+  const threshold = r.u8();
+  const proposalSeq = r.u64();
+  return { signers: signers.slice(0, signerCount), threshold, proposalSeq: proposalSeq.toString() };
+}
+
+export function decodeGovernanceProposal(pubkey: PublicKey, data: Buffer): DecodedGovernanceProposal {
+  const r = new Reader(data);
+  r.pubkey(); // multisig
+  const proposer = r.pubkey().toBase58();
+  r.u64(); // proposal_id
+  const actionVariant = r.u8();
+  let market: string | null = null;
+  let result: OnChainOutcome | null = null;
+  // Borsh guarda el enum compacto: 1 byte de variante + SOLO los campos de esa
+  // variante, así que todo lo que viene detrás se desplaza según la variante.
+  switch (actionVariant) {
+    case 0: case 2: case 3: r.pubkey(); break; // TransferAdmin / AddSigner / RemoveSigner
+    case 1: case 4: r.u8(); break; // SetPaused / SetThreshold
+    case RESOLVE_MARKET_ADMIN_VARIANT:
+      market = r.pubkey().toBase58();
+      result = outcomeName(r.u8());
+      break;
+    default:
+      throw new Error(`GovernanceAction desconocida (${actionVariant})`);
+  }
+  const approvals: string[] = [];
+  for (let i = 0; i < 5; i++) approvals.push(r.pubkey().toBase58());
+  const approvalCount = r.u8();
+  const thresholdReachedTs = Number(r.i64());
+  const executed = r.bool();
+  const cancelled = r.bool();
+  const createdTs = Number(r.i64());
+  const expiresTs = Number(r.i64());
+  return {
+    pubkey: pubkey.toBase58(), proposer, actionVariant, market, result,
+    approvals: approvals.slice(0, approvalCount), thresholdReachedTs, executed, cancelled, createdTs, expiresTs,
+  };
+}
+
 // --- Cache en memoria (se reconstruye desde RPC cada REFRESH_INTERVAL_MS; es
 // un espejo de solo lectura, nunca la fuente de verdad, asi que es seguro
 // correr varias instancias del backend sin ningun riesgo de doble gasto: la
@@ -397,11 +542,12 @@ const positionsByPubkey = new Map<string, IndexedPosition>();
 const spotOrdersByPubkey = new Map<string, IndexedSpotOrder>();
 const duelsByPubkey = new Map<string, IndexedDuel>();
 const daoProposalsByPubkey = new Map<string, IndexedDaoProposal>();
+const governanceProposalsByPubkey = new Map<string, DecodedGovernanceProposal>();
 let lastRefreshError: string | null = null;
 let lastRefreshAt = 0;
 let refreshConsecutiveErrors = 0;
 let refreshPausedUntil = 0;
-// Re-entrancy guard: one refresh makes 6 SEQUENTIAL getProgramAccounts calls,
+// Re-entrancy guard: one refresh makes 7 SEQUENTIAL getProgramAccounts calls,
 // each with a 15s timeout, so a slow RPC can make a cycle outlast
 // REFRESH_INTERVAL_MS. Without this, setInterval would stack concurrent
 // refreshes that hammer the very RPC that is already struggling (and race each
@@ -412,12 +558,35 @@ let refreshRunning = false;
 // closures para vaciar su Map (reconciliacion completa) o insertar/actualizar
 // una cuenta (tanto en la reconciliacion como en los updates en vivo por WS),
 // reutilizando los MISMOS decoders en ambos caminos.
+// Cuentas de la cadena que el servidor ignora del todo: ni las enseña ni el
+// automatismo las toca. Sirve para «empezar de cero» en la red de pruebas: lo
+// que hay en la cadena no se puede borrar, así que «npm run reiniciar-pruebas»
+// apunta aquí todo lo creado hasta ese momento. Sin CHAIN_IGNORED_ACCOUNTS_FILE
+// (producción) la lista está vacía y no cambia nada.
+export function loadIgnoredAccounts(filePath: string | undefined): Set<string> {
+  if (!filePath) return new Set();
+  try {
+    const list = JSON.parse(readFileSync(filePath, 'utf-8'));
+    if (!Array.isArray(list)) throw new Error('no es una lista');
+    return new Set(list.filter((x): x is string => typeof x === 'string'));
+  } catch (err: any) {
+    chainLog.error('CHAIN_IGNORED_ACCOUNTS_FILE no se puede leer; no se ignora ninguna cuenta', { file: filePath, error: err?.message });
+    return new Set();
+  }
+}
+const IGNORED_ACCOUNTS = loadIgnoredAccounts(process.env.CHAIN_IGNORED_ACCOUNTS_FILE);
+if (IGNORED_ACCOUNTS.size > 0) chainLog.info('ignoring old test accounts', { count: IGNORED_ACCOUNTS.size });
+
 function makeKind<T>(disc: Buffer, label: string, map: Map<string, T>, decode: (pubkey: PublicKey, data: Buffer) => T) {
   return {
     disc,
     label,
     clear: () => map.clear(),
-    upsert: (pubkey: PublicKey, data: Buffer) => map.set(pubkey.toBase58(), decode(pubkey, data)),
+    upsert: (pubkey: PublicKey, data: Buffer) => {
+      const key = pubkey.toBase58();
+      if (IGNORED_ACCOUNTS.has(key)) return;
+      map.set(key, decode(pubkey, data));
+    },
   };
 }
 const ACCOUNT_KINDS = [
@@ -427,6 +596,7 @@ const ACCOUNT_KINDS = [
   makeKind(ACCOUNT_DISC.spotOrder, 'spotOrder', spotOrdersByPubkey, decodeSpotOrder),
   makeKind(ACCOUNT_DISC.duel, 'duel', duelsByPubkey, decodeDuel),
   makeKind(ACCOUNT_DISC.daoProposal, 'daoProposal', daoProposalsByPubkey, decodeDaoProposal),
+  makeKind(GOVERNANCE_PROPOSAL_DISC, 'governanceProposal', governanceProposalsByPubkey, decodeGovernanceProposal),
 ];
 
 // --- Suscripciones WebSocket en vivo ---
@@ -620,6 +790,8 @@ export function getIndexerStatus() {
   return {
     enabled: !!PROGRAM_ID,
     keeperEnabled: !!getKeeperKeypair(),
+    keeperBalanceSol: keeperBalanceLamports === null ? null : keeperBalanceLamports / 1e9,
+    keeperLowBalance: keeperBalanceLamports !== null && keeperBalanceLamports < KEEPER_LOW_BALANCE_LAMPORTS,
     keeperConsecutiveErrors,
     keeperPaused: Date.now() < keeperPausedUntil,
     keeperPausedUntil,
@@ -635,7 +807,8 @@ export function getIndexerStatus() {
     positions: positionsByPubkey.size,
     spotOrders: spotOrdersByPubkey.size,
     duels: duelsByPubkey.size,
-    daoProposals: daoProposalsByPubkey.size
+    daoProposals: daoProposalsByPubkey.size,
+    governanceProposals: governanceProposalsByPubkey.size
   };
 }
 
@@ -710,6 +883,115 @@ async function getConfigInfo(conn: Connection): Promise<{ lynxMint: PublicKey; t
   return cachedConfigInfo;
 }
 
+// --- Lecturas para «Administración» y ejecución automática ---
+
+// La firma múltiple casi nunca cambia; caché corta para no preguntar a la
+// cadena en cada vuelta del automatismo ni en cada consulta de la web.
+const MULTISIG_CACHE_TTL_MS = 15_000;
+let multisigCache: { value: MultisigInfo; at: number } | null = null;
+
+export async function fetchMultisigInfo(): Promise<MultisigInfo> {
+  if (multisigCache && Date.now() - multisigCache.at < MULTISIG_CACHE_TTL_MS) return multisigCache.value;
+  if (!PROGRAM_ID) throw new Error('PROGRAM_ID no está configurado');
+  const config = pda([Buffer.from('config')], PROGRAM_ID);
+  const address = pda([Buffer.from('multisig'), config.toBuffer()], PROGRAM_ID);
+  const info = await withRpcTimeout(getConnection().getAccountInfo(address), 'admin:getAccountInfo:multisig');
+  if (!info || !info.data.subarray(0, 8).equals(MULTISIG_DISC)) {
+    throw new Error('La firma múltiple del protocolo no existe en la cadena');
+  }
+  const value = { address: address.toBase58(), ...decodeMultisig(info.data) };
+  multisigCache = { value, at: Date.now() };
+  return value;
+}
+
+/**
+ * Propuestas de resultado de mercado aún abiertas: ni ejecutadas, ni
+ * rechazadas, ni caducadas. Salen del índice en vivo (sin llamar a la cadena).
+ */
+export async function fetchOpenResolutionProposals(): Promise<DecodedGovernanceProposal[]> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return [...governanceProposalsByPubkey.values()].filter(
+    (p) => p.actionVariant === RESOLVE_MARKET_ADMIN_VARIANT && !p.executed && !p.cancelled && nowSec < p.expiresTs
+  );
+}
+
+/** Tras una firma desde la web: que la siguiente lectura no use la firma múltiple en caché. */
+export function invalidateAdminChainCache() {
+  multisigCache = null;
+}
+
+export async function getTreasuryAddress(): Promise<string> {
+  return (await getConfigInfo(getConnection())).treasury.toBase58();
+}
+
+// Una propuesta que ya tiene todas las firmas se ejecuta sola. Con la web
+// nueva, la segunda firma ya aprueba y resuelve en la misma transacción, así
+// que esto recoge las que se quedaron aprobadas sin ejecutar (las del panel
+// antiguo, que esperaba una hora). execute_resolve_market_admin no pide firma:
+// el resultado ya lo decidieron las dos wallets; el automatismo solo paga el gas.
+
+async function executeApprovedResolutions(keeper: Keypair, conn: Connection) {
+  if (!PROGRAM_ID) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const ready = (await fetchOpenResolutionProposals()).filter((p) => {
+    const market = p.market ? marketsByPubkey.get(p.market) : undefined;
+    return !!market
+      && (market.status === 'Open' || market.status === 'Active' || market.status === 'CutOff')
+      && nowSec >= market.cutoffTs;
+  });
+  if (ready.length === 0) return;
+
+  let threshold: number;
+  let treasury: PublicKey;
+  try {
+    threshold = (await fetchMultisigInfo()).threshold;
+    ({ treasury } = await getConfigInfo(conn));
+  } catch {
+    return; // la cadena no responde: se reintenta en la siguiente vuelta
+  }
+  const configPk = pda([Buffer.from('config')], PROGRAM_ID);
+  const multisigPk = pda([Buffer.from('multisig'), configPk.toBuffer()], PROGRAM_ID);
+
+  for (const p of ready) {
+    if (p.approvals.length < threshold) continue; // falta la otra firma
+    if (!keeperMayTry(`resolution:${p.pubkey}`)) continue;
+    try {
+      const marketPk = new PublicKey(p.market!);
+      const ix = new TransactionInstruction({
+        programId: PROGRAM_ID,
+        // El orden DEBE coincidir con ExecuteResolveMarketAdmin en lib.rs.
+        keys: [
+          { pubkey: configPk, isSigner: false, isWritable: true },
+          { pubkey: multisigPk, isSigner: false, isWritable: false },
+          { pubkey: new PublicKey(p.pubkey), isSigner: false, isWritable: true },
+          { pubkey: pda([Buffer.from('supply_twap'), configPk.toBuffer()], PROGRAM_ID), isSigner: false, isWritable: false },
+          { pubkey: marketPk, isSigner: false, isWritable: true },
+          { pubkey: pda([Buffer.from('vault'), marketPk.toBuffer()], PROGRAM_ID), isSigner: false, isWritable: true },
+          { pubkey: pda([Buffer.from('rewards_vault')], PROGRAM_ID), isSigner: false, isWritable: true },
+          { pubkey: treasury, isSigner: false, isWritable: true },
+        ],
+        data: IX.executeResolveMarketAdmin,
+      });
+      const tx = new Transaction().add(ix);
+      tx.feePayer = keeper.publicKey;
+      const signature = await keeperSend(conn, tx, keeper);
+      // Actualización optimista, como en el resto del automatismo: así los
+      // premios de este mercado se pagan en esta misma vuelta.
+      p.executed = true;
+      const market = marketsByPubkey.get(p.market!);
+      if (market && p.result) {
+        market.status = 'Resolved';
+        market.result = p.result;
+      }
+      chainLog.info('keeper executed two-signature resolution', { proposal: p.pubkey, market: p.market, result: p.result, signature });
+      keeperSucceeded(`resolution:${p.pubkey}`);
+    } catch (err: any) {
+      keeperFailed(`resolution:${p.pubkey}`);
+      chainLog.warn('keeper failed to execute two-signature resolution', { proposal: p.pubkey, market: p.market, error: err?.message });
+    }
+  }
+}
+
 // Re-entrancy guard. The keeper interval fires every KEEPER_INTERVAL_MS, but a
 // single run walks every open order / duel / proposal doing SEQUENTIAL
 // sendAndConfirmTransaction calls, which routinely take longer than the
@@ -717,6 +999,28 @@ async function getConfigInfo(conn: Connection): Promise<{ lynxMint: PublicKey; t
 // concurrent run that competes with the first — the same keeper racing itself,
 // submitting duplicate transactions for the same order.
 let keeperRunning = false;
+
+// Saldo del automatismo: paga las comisiones de cada pago, duelo y resolución.
+// Si se queda sin SOL deja de pagar sin que nadie se entere, así que se mira cada
+// 10 minutos y, por debajo del mínimo (KEEPER_LOW_BALANCE_SOL, 0,5 SOL por
+// defecto), se avisa en el registro (y en /api/onchain/status) para recargarlo.
+const KEEPER_BALANCE_CHECK_MS = 10 * 60_000;
+const KEEPER_LOW_BALANCE_LAMPORTS = Math.round(Number(process.env.KEEPER_LOW_BALANCE_SOL || 0.5) * 1e9);
+let keeperBalanceLamports: number | null = null;
+let keeperBalanceCheckedAt = 0;
+
+async function checkKeeperBalance(keeper: Keypair) {
+  if (Date.now() - keeperBalanceCheckedAt < KEEPER_BALANCE_CHECK_MS) return;
+  keeperBalanceCheckedAt = Date.now();
+  try {
+    keeperBalanceLamports = await withRpcTimeout(getConnection().getBalance(keeper.publicKey), 'keeper:getBalance');
+    if (keeperBalanceLamports < KEEPER_LOW_BALANCE_LAMPORTS) {
+      chainLog.error('keeper balance low — top it up or payouts will stop', {
+        keeper: keeper.publicKey.toBase58(), balanceSol: keeperBalanceLamports / 1e9,
+      });
+    }
+  } catch { /* se vuelve a mirar en la siguiente comprobación */ }
+}
 
 export async function runKeeperOnce() {
   if (keeperRunning) {
@@ -729,6 +1033,7 @@ export async function runKeeperOnce() {
   if (!keeper) return;
   keeperRunning = true;
   try {
+    await checkKeeperBalance(keeper);
     await runKeeperCycle(keeper);
   } finally {
     keeperRunning = false;
@@ -752,6 +1057,7 @@ async function runKeeperCycle(keeper: Keypair) {
     if (currentPriceBps === null) continue;
     if (currentPriceBps >= order.limitPriceBps) continue; // condicion aun no se cumple
 
+    if (!keeperMayTry(`order:${order.pubkey}`)) continue;
     try {
       const marketPk = new PublicKey(order.market);
       const orderPk = new PublicKey(order.pubkey);
@@ -815,16 +1121,18 @@ async function runKeeperCycle(keeper: Keypair) {
 
       const tx = new Transaction().add(ix);
       tx.feePayer = keeper.publicKey;
-      const signature = await sendAndConfirmTransaction(conn, tx, [keeper], { commitment: 'confirmed' });
+      const signature = await keeperSend(conn, tx, keeper);
       // Optimistically reflect the fill in the local index. The index is only
       // rebuilt every REFRESH_INTERVAL_MS, so without this the next keeper ticks
       // would keep re-selecting this same (already Filled) order and rebuilding
       // a transaction the program is guaranteed to reject.
       order.status = 'Filled';
       chainLog.info('keeper filled order', { order: order.pubkey, signature });
+      keeperSucceeded(`order:${order.pubkey}`);
     } catch (err: any) {
       // Fallos individuales de una orden (p.ej. alguien mas la ejecuto primero,
       // o la condicion cambio justo antes de confirmar) no deben tumbar el loop.
+      keeperFailed(`order:${order.pubkey}`);
       chainLog.warn('keeper failed to fill order', { order: order.pubkey, error: err?.message });
     }
   }
@@ -834,7 +1142,16 @@ async function runKeeperCycle(keeper: Keypair) {
   // locally, so its duels settle in the same tick instead of waiting for the
   // next one.
   await advanceReadyMarkets(keeper, conn);
+  // Propuestas de resultado con las dos firmas: se resuelven ya, y los premios
+  // se pagan más abajo en esta misma vuelta.
+  await executeApprovedResolutions(keeper, conn);
+  // Tras cerrar mercados: los duelos que nadie aceptó ya no se pueden aceptar,
+  // así que se devuelven a su creador.
+  await expireDeadDuels(keeper, conn);
   await settleReadyDuels(keeper, conn);
+  // Tras resolver: premios y reparto de LYNX de cada posición, sin que el
+  // ganador tenga que hacer nada.
+  await payOutResolvedPositions(keeper, conn);
   await finalizeReadyDaoProposals(keeper, conn);
   keeperConsecutiveErrors = 0; // Reset on successful completion
 }
@@ -867,6 +1184,7 @@ async function advanceReadyMarkets(keeper: Keypair, conn: Connection) {
   const configPk = pda([Buffer.from('config')], PROGRAM_ID);
 
   for (const m of marketsByPubkey.values()) {
+    if (!keeperMayTry(`market:${m.pubkey}`)) continue;
     try {
       const marketPk = new PublicKey(m.pubkey);
 
@@ -879,12 +1197,13 @@ async function advanceReadyMarkets(keeper: Keypair, conn: Connection) {
         });
         const tx = new Transaction().add(ix);
         tx.feePayer = keeper.publicKey;
-        const signature = await sendAndConfirmTransaction(conn, tx, [keeper], { commitment: 'confirmed' });
+        const signature = await keeperSend(conn, tx, keeper);
         // Optimistic local update, same reason as the other cranks: the index
         // is only rebuilt every REFRESH_INTERVAL_MS and we would otherwise
         // re-send this on every tick until then.
         m.status = 'CutOff';
         chainLog.info('keeper cut off market', { market: m.pubkey, signature });
+        keeperSucceeded(`market:${m.pubkey}`);
         continue; // propose_resolution must come next, and only the oracle can send it
       }
 
@@ -905,11 +1224,13 @@ async function advanceReadyMarkets(keeper: Keypair, conn: Connection) {
         });
         const tx = new Transaction().add(ix);
         tx.feePayer = keeper.publicKey;
-        const signature = await sendAndConfirmTransaction(conn, tx, [keeper], { commitment: 'confirmed' });
+        const signature = await keeperSend(conn, tx, keeper);
         m.status = 'Resolved';
         chainLog.info('keeper finalized market resolution', { market: m.pubkey, signature });
+        keeperSucceeded(`market:${m.pubkey}`);
       }
     } catch (err: any) {
+      keeperFailed(`market:${m.pubkey}`);
       chainLog.warn('keeper failed to advance market', { market: m.pubkey, status: m.status, error: err?.message });
     }
   }
@@ -935,6 +1256,7 @@ async function settleReadyDuels(keeper: Keypair, conn: Connection) {
     if (d.status !== 'Active') continue;
     const market = marketsByPubkey.get(d.parentMarket);
     if (!market || market.status !== 'Resolved') continue;
+    if (!keeperMayTry(`duel-settle:${d.pubkey}`)) continue;
     try {
       const duelPk = new PublicKey(d.pubkey);
       const parentMarketPk = new PublicKey(d.parentMarket);
@@ -997,14 +1319,202 @@ async function settleReadyDuels(keeper: Keypair, conn: Connection) {
       const tx = new Transaction();
       instructions.forEach((ix) => tx.add(ix));
       tx.feePayer = keeper.publicKey;
-      const signature = await sendAndConfirmTransaction(conn, tx, [keeper], { commitment: 'confirmed' });
+      const signature = await keeperSend(conn, tx, keeper);
       // Optimistic local update: the index is only rebuilt every
       // REFRESH_INTERVAL_MS, so without this every keeper tick until the next
       // refresh would re-settle this same already-resolved duel.
       d.status = 'Resolved';
       chainLog.info('keeper settled duel', { duel: d.pubkey, duelType: d.duelType, signature });
+      keeperSucceeded(`duel-settle:${d.pubkey}`);
     } catch (err: any) {
+      keeperFailed(`duel-settle:${d.pubkey}`);
       chainLog.warn('keeper failed to settle duel', { duel: d.pubkey, error: err?.message });
+    }
+  }
+}
+
+// Duelos que nadie aceptó y que ya nadie puede aceptar (pasó su caducidad o el
+// cierre de apuestas de su mercado): expire_duel devuelve el SOL a su creador.
+// Lanzable por cualquiera; el programa fija el destino al creador y el importe
+// al del duelo, así que el automatismo no decide nada.
+async function expireDeadDuels(keeper: Keypair, conn: Connection) {
+  if (!PROGRAM_ID) return;
+  const now = Math.floor(Date.now() / 1000);
+  const configPk = pda([Buffer.from('config')], PROGRAM_ID);
+  for (const d of duelsByPubkey.values()) {
+    if (d.status !== 'Open') continue;
+    const market = marketsByPubkey.get(d.parentMarket);
+    if (!market) continue;
+    if (now < d.expiresTs && now < market.cutoffTs) continue; // todavía se puede aceptar
+    if (!keeperMayTry(`duel-expire:${d.pubkey}`)) continue;
+    try {
+      const duelPk = new PublicKey(d.pubkey);
+      const ix = new TransactionInstruction({
+        programId: PROGRAM_ID,
+        // El orden DEBE coincidir con ExpireDuel en lib.rs.
+        keys: [
+          { pubkey: configPk, isSigner: false, isWritable: true },
+          { pubkey: duelPk, isSigner: false, isWritable: true },
+          { pubkey: new PublicKey(d.parentMarket), isSigner: false, isWritable: false },
+          { pubkey: pda([Buffer.from('duel_vault'), duelPk.toBuffer()], PROGRAM_ID), isSigner: false, isWritable: true },
+          { pubkey: new PublicKey(d.creator), isSigner: false, isWritable: true },
+        ],
+        data: IX.expireDuel,
+      });
+      const tx = new Transaction().add(ix);
+      tx.feePayer = keeper.publicKey;
+      const signature = await keeperSend(conn, tx, keeper);
+      // Actualización optimista, igual que las demás: el índice no se reconstruye
+      // hasta el siguiente ciclo y lo volveríamos a intentar.
+      d.status = 'Cancelled';
+      chainLog.info('keeper refunded dead duel', { duel: d.pubkey, signature });
+      keeperSucceeded(`duel-expire:${d.pubkey}`);
+    } catch (err: any) {
+      keeperFailed(`duel-expire:${d.pubkey}`);
+      chainLog.warn('keeper failed to refund dead duel', { duel: d.pubkey, error: err?.message });
+    }
+  }
+}
+
+// Cuenta canónica de LYNX de la venta inicial (ver init_initial_sale_lynx_account
+// en lib.rs). Se crea una sola vez; recordamos que ya existe para no preguntarlo
+// a la cadena en cada ciclo.
+let initialSaleAccountReady = false;
+
+async function ensureInitialSaleAccount(keeper: Keypair, conn: Connection, lynxMint: PublicKey, treasury: PublicKey) {
+  const account = pda([Buffer.from('initial_sale_lynx')], PROGRAM_ID!);
+  if (initialSaleAccountReady) return account;
+  const info = await withRpcTimeout(conn.getAccountInfo(account), 'initialSale:getAccountInfo', 15000);
+  if (!info) {
+    const ix = new TransactionInstruction({
+      programId: PROGRAM_ID!,
+      // El orden DEBE coincidir con InitInitialSaleLynxAccount en lib.rs.
+      keys: [
+        { pubkey: pda([Buffer.from('config')], PROGRAM_ID!), isSigner: false, isWritable: false },
+        { pubkey: lynxMint, isSigner: false, isWritable: false },
+        { pubkey: treasury, isSigner: false, isWritable: false },
+        { pubkey: account, isSigner: false, isWritable: true },
+        { pubkey: keeper.publicKey, isSigner: true, isWritable: true },
+        { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      ],
+      data: IX.initInitialSaleLynxAccount,
+    });
+    const tx = new Transaction().add(ix);
+    tx.feePayer = keeper.publicKey;
+    const signature = await keeperSend(conn, tx, keeper);
+    chainLog.info('keeper created the initial-sale LYNX account', { account: account.toBase58(), signature });
+  }
+  initialSaleAccountReady = true;
+  return account;
+}
+
+// Pago automático de los mercados ya resueltos: el premio de cada ganador
+// (claim_market_sol / claim_market_lynx) y el reparto de LYNX de cada
+// participante de un mercado en SOL (mint_lynx_distribution, gane o pierda).
+// Las tres son lanzables por cualquiera desde que el programa fija el destino
+// al dueño de la posición, así que el automatismo lo hace por todos. El botón
+// «Cobrar» de la web sigue existiendo por si el servidor estuviera parado.
+async function payOutResolvedPositions(keeper: Keypair, conn: Connection) {
+  if (!PROGRAM_ID) return;
+  let treasury: PublicKey;
+  let lynxMint: PublicKey;
+  try {
+    ({ treasury, lynxMint } = await getConfigInfo(conn));
+  } catch {
+    return; // config not readable — skip this pass
+  }
+  const configPk = pda([Buffer.from('config')], PROGRAM_ID);
+
+  for (const p of positionsByPubkey.values()) {
+    const market = marketsByPubkey.get(p.market);
+    if (!market || market.status !== 'Resolved') continue;
+    const isWinner = market.result !== 'Unresolved' && p.outcome === market.result;
+    const needsClaim = isWinner && !p.claimed;
+    // La emisión de LYNX premia participar (ganes o pierdas) y solo existe en
+    // los mercados en SOL.
+    const needsLynx = market.currency === 'SOL' && !p.lynxMinted && BigInt(market.poolTotal) > 0n;
+    if (!needsClaim && !needsLynx) continue;
+
+    if (!keeperMayTry(`payout:${p.pubkey}`)) continue;
+    try {
+      const marketPk = new PublicKey(p.market);
+      const positionPk = new PublicKey(p.pubkey);
+      const ownerPk = new PublicKey(p.owner);
+      const ownerLynx = await getAssociatedTokenAddress(lynxMint, ownerPk, true);
+      const treasuryLynx = await getAssociatedTokenAddress(lynxMint, treasury, true);
+      const instructions: TransactionInstruction[] = [
+        // Tres emisiones de LYNX más el cobro en una transacción superan el
+        // límite de cómputo por defecto.
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }),
+      ];
+      // Las cuentas de LYNX del dueño y de la tesorería se crean si faltan
+      // (versión idempotente: no falla si ya existen). Las paga el automatismo.
+      if ((market.currency === 'LYNX' && needsClaim) || needsLynx) {
+        instructions.push(createAssociatedTokenAccountIdempotentInstruction(keeper.publicKey, ownerLynx, ownerPk, lynxMint));
+        instructions.push(createAssociatedTokenAccountIdempotentInstruction(keeper.publicKey, treasuryLynx, treasury, lynxMint));
+      }
+      if (needsClaim && market.currency === 'SOL') {
+        instructions.push(new TransactionInstruction({
+          programId: PROGRAM_ID,
+          // El orden DEBE coincidir con ClaimMarketSol en lib.rs.
+          keys: [
+            { pubkey: marketPk, isSigner: false, isWritable: true },
+            { pubkey: pda([Buffer.from('vault'), marketPk.toBuffer()], PROGRAM_ID), isSigner: false, isWritable: true },
+            { pubkey: positionPk, isSigner: false, isWritable: true },
+            { pubkey: ownerPk, isSigner: false, isWritable: true },
+          ],
+          data: IX.claimMarketSol,
+        }));
+      }
+      if (needsClaim && market.currency === 'LYNX') {
+        instructions.push(new TransactionInstruction({
+          programId: PROGRAM_ID,
+          // El orden DEBE coincidir con ClaimMarketLynx en lib.rs.
+          keys: [
+            { pubkey: configPk, isSigner: false, isWritable: false },
+            { pubkey: marketPk, isSigner: false, isWritable: false },
+            { pubkey: positionPk, isSigner: false, isWritable: true },
+            { pubkey: pda([Buffer.from('lynx_vault'), marketPk.toBuffer()], PROGRAM_ID), isSigner: false, isWritable: true },
+            { pubkey: ownerLynx, isSigner: false, isWritable: true },
+            { pubkey: treasuryLynx, isSigner: false, isWritable: true },
+            { pubkey: ownerPk, isSigner: false, isWritable: false },
+            { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+          ],
+          data: IX.claimMarketLynx,
+        }));
+      }
+      if (needsLynx) {
+        const initialSale = await ensureInitialSaleAccount(keeper, conn, lynxMint, treasury);
+        instructions.push(new TransactionInstruction({
+          programId: PROGRAM_ID,
+          // El orden DEBE coincidir con MintLynxDistribution en lib.rs.
+          keys: [
+            { pubkey: configPk, isSigner: false, isWritable: true },
+            { pubkey: marketPk, isSigner: false, isWritable: false },
+            { pubkey: positionPk, isSigner: false, isWritable: true },
+            { pubkey: lynxMint, isSigner: false, isWritable: true },
+            { pubkey: ownerLynx, isSigner: false, isWritable: true },
+            { pubkey: treasuryLynx, isSigner: false, isWritable: true },
+            { pubkey: initialSale, isSigner: false, isWritable: true },
+            { pubkey: keeper.publicKey, isSigner: true, isWritable: true },
+            { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+          ],
+          data: IX.mintLynxDistribution,
+        }));
+      }
+
+      const tx = new Transaction();
+      instructions.forEach((ix) => tx.add(ix));
+      tx.feePayer = keeper.publicKey;
+      const signature = await keeperSend(conn, tx, keeper);
+      if (needsClaim) p.claimed = true;
+      if (needsLynx) p.lynxMinted = true;
+      chainLog.info('keeper paid out position', { position: p.pubkey, prize: needsClaim, lynx: needsLynx, signature });
+      keeperSucceeded(`payout:${p.pubkey}`);
+    } catch (err: any) {
+      keeperFailed(`payout:${p.pubkey}`);
+      chainLog.warn('keeper failed to pay out position', { position: p.pubkey, error: err?.message });
     }
   }
 }
@@ -1018,6 +1528,7 @@ async function finalizeReadyDaoProposals(keeper: Keypair, conn: Connection) {
   for (const p of daoProposalsByPubkey.values()) {
     if (p.status !== 'Active') continue;
     if (now < p.endTs) continue;
+    if (!keeperMayTry(`dao:${p.pubkey}`)) continue;
     try {
       const ix = new TransactionInstruction({
         programId: PROGRAM_ID,
@@ -1026,13 +1537,15 @@ async function finalizeReadyDaoProposals(keeper: Keypair, conn: Connection) {
       });
       const tx = new Transaction().add(ix);
       tx.feePayer = keeper.publicKey;
-      const signature = await sendAndConfirmTransaction(conn, tx, [keeper], { commitment: 'confirmed' });
+      const signature = await keeperSend(conn, tx, keeper);
       // Optimistic local update (same reason as the order/duel cranks): mirror
       // the program's majority rule so this proposal isn't re-finalized on every
       // tick until the index is rebuilt.
       p.status = BigInt(p.votesYes) > BigInt(p.votesNo) ? 'Passed' : 'Rejected';
       chainLog.info('keeper finalized dao proposal', { proposal: p.pubkey, signature });
+      keeperSucceeded(`dao:${p.pubkey}`);
     } catch (err: any) {
+      keeperFailed(`dao:${p.pubkey}`);
       chainLog.warn('keeper failed to finalize dao proposal', { proposal: p.pubkey, error: err?.message });
     }
   }
@@ -1072,6 +1585,10 @@ async function matchSpotOrdersOnce(keeper: Keypair, conn: Connection) {
 
     const fill = buyRemaining < sellRemaining ? buyRemaining : sellRemaining;
     let matched = false;
+    // Este par falló hace poco: se salta esta compra, igual que tras un fallo
+    // (abajo), para que el resto de órdenes se sigan cruzando. Un continue sin
+    // avanzar i dejaría el bucle dando vueltas para siempre.
+    if (!keeperMayTry(`spot:${buy.pubkey}:${sell.pubkey}`)) { i++; continue; }
     try {
       const { lynxMint, treasury } = await getConfigInfo(conn);
       const buyOwner = new PublicKey(buy.owner);
@@ -1102,10 +1619,12 @@ async function matchSpotOrdersOnce(keeper: Keypair, conn: Connection) {
 
       const tx = new Transaction().add(ix);
       tx.feePayer = keeper.publicKey;
-      const signature = await sendAndConfirmTransaction(conn, tx, [keeper], { commitment: 'confirmed' });
+      const signature = await keeperSend(conn, tx, keeper);
       matched = true;
       chainLog.info('keeper matched spot orders', { buy: buy.pubkey, sell: sell.pubkey, fill: fill.toString(), signature });
+      keeperSucceeded(`spot:${buy.pubkey}:${sell.pubkey}`);
     } catch (err: any) {
+      keeperFailed(`spot:${buy.pubkey}:${sell.pubkey}`);
       chainLog.warn('keeper failed to match spot orders', { buy: buy.pubkey, sell: sell.pubkey, error: err?.message });
     }
 

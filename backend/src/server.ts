@@ -24,8 +24,22 @@ import { DomainError } from './errors.js';
 import { generateToken, generateRefreshToken, verifyToken, verifyRefreshToken, hashPassword, verifyPassword, extractToken } from './auth.js';
 import { sendVerificationEmail, sendPasswordResetEmail, isEmailConfigured } from './email.js';
 import { onchainRouter } from './onchainRoutes.js';
+import { createAdminRouter, revokeAdminUnlocks, clearAdminCookie } from './adminRoutes.js';
 import { startChainIndexer, getIndexedMarket, listOpenOrdersForMarket, listPositionsForOwner, listOpenSpotOrders, fromOnChainOutcomeName, verifyOnChainMarketCreation, getIndexerStatus } from './chain.js';
 import { proposeCredit, approveCredit, getCreditRequest, markExecuted, isReadyToExecute, listPendingCredits, checkAndRecordDailyCredit, proposeMarketResolution, approveMarketResolution, getMarketResolutionRequest, markResolutionExecuted, isResolutionReadyToExecute, listPendingMarketResolutions, loadPendingCreditApprovalsFromRedis, loadPendingMarketResolutionsFromRedis } from './creditApprovals.js';
+
+// Un nodo de Solana que responde «demasiadas peticiones» (429) o se corta un
+// momento no puede tumbar todo el servidor, que también atiende los logins y
+// la web. Si una promesa se rechaza sin que nadie la recoja —ocurrió dentro de
+// web3.js mientras el keeper confirmaba una transacción—, Node termina el
+// proceso por defecto. Se registra y se sigue: el indexador y el keeper se
+// reintentan solos en su siguiente ciclo.
+process.on('unhandledRejection', (reason) => {
+  const message = reason instanceof Error ? reason.message : String(reason);
+  console.error(JSON.stringify({ level: 'error', msg: 'unhandled promise rejection — process kept alive', error: message.slice(0, 500) }));
+  // Que no pase desapercibido: también a Sentry (sin SENTRY_DSN no hace nada).
+  Sentry.captureException(reason);
+});
 
 // ── Distributed locking (BE-17) ───────────────────────────────────────────────
 // Redis-based distributed lock using SET NX EX. Falls back to an in-memory map
@@ -296,6 +310,7 @@ const strictJsonLimitPaths = [
   '/auth/reset-password',
   '/auth/wallet-login',
   '/auth/refresh',
+  '/admin/unlock',
   '/api/markets/:id/trades',
   '/api/duels',
   '/api/orders',
@@ -1586,9 +1601,12 @@ app.post('/auth/logout', maybeSessionRateLimit, asyncRoute(async (req, res) => {
     if (payload) {
       // Use the configured refresh expiry as the blacklist TTL
       await revokeRefreshToken(refreshToken, refreshCookieOptions.maxAge ?? 0);
+      // La administración queda abierta «hasta cerrar sesión»: se cierra aquí.
+      revokeAdminUnlocks(payload.userId);
     }
   }
   clearRefreshCookie(res);
+  clearAdminCookie(res, refreshCookieOptions.secure === true);
   res.json({ ok: true });
 }));
 
@@ -1704,6 +1722,22 @@ app.get('/api/config', (_req, res) => {
 });
 
 app.use(onchainRouter);
+
+// Sección «Administración» (ver adminRoutes.ts): solo para las wallets firmantes
+// de la firma múltiple, con contraseña y autenticador propios de cada una.
+app.use(createAdminRouter({
+  sessionUser: (req, res) => {
+    if (!requireAuth(req, res)) return null;
+    const user = currentUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return null;
+    }
+    return { userId: user.id, wallet: user.walletAddress };
+  },
+  cookieSecure: refreshCookieOptions.secure === true,
+  cookieMaxAgeMs: refreshCookieOptions.maxAge ?? 7 * 24 * 60 * 60 * 1000,
+}));
 
 // Superpone el estado real on-chain (pool/status/resultado) sobre un mercado
 // legacy cuando tiene onChainMarket asociado y el indexador ya lo vio. Nunca

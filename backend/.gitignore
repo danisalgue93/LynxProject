@@ -4,3 +4,5 @@ dist/
 coverage/
 .env
 *.log
+# Lista local de cuentas de prueba ignoradas (npm run reiniciar-pruebas)
+*.local.json

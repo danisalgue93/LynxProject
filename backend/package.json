@@ -14,6 +14,8 @@
     "prisma:push": "prisma db push",
     "prisma:studio": "prisma studio",
     "seed": "tsx prisma/seed.ts",
+    "configurar-admin": "node scripts/configurar-admin.mjs",
+    "reiniciar-pruebas": "node scripts/reiniciar-pruebas.mjs",
     "prisma:migrate": "prisma migrate deploy"
   },
   "dependencies": {

@@ -19,6 +19,7 @@ import {
   listIndexedDaoProposals,
   forceRefresh,
   getIndexerStatus,
+  type IndexedDuel,
 } from './chain.js';
 
 export const onchainRouter = Router();
@@ -47,8 +48,8 @@ onchainRouter.get('/api/onchain/status', (_req, res) => {
   res.json(getIndexerStatus());
 });
 
-// `includeFinished=true` returns the raw index (used for lookups and by the
-// admin panel); the default is the bettable listing.
+// `includeFinished=true` returns the raw index (used for lookups); the
+// default is the bettable listing.
 onchainRouter.get('/api/onchain/markets', (req, res) => {
   const all = listIndexedMarkets();
   if (req.query.includeFinished === 'true') { res.json({ data: all }); return; }
@@ -80,21 +81,41 @@ onchainRouter.get('/api/onchain/spot-orders', (_req, res) => {
 // prefers it and only falls back to /api/duels), so the cutoff filter has to
 // live here too — filtering only the off-chain store would leave the grid
 // showing Accept buttons for duels the program can no longer accept.
+//
+// Qué duelos ve cada uno (pestaña «Duelos»):
+//  - Sin `wallet`: los que cualquiera puede aceptar todavía.
+//  - Con `wallet`: esos, más los de esa wallet (creados o aceptados por ella) que
+//    aún no se han resuelto, aunque su mercado ya haya cerrado. Los duelos ya
+//    emparejados de otros no se enseñan.
+//  - Con `wallet` y `completed=1`: solo los de esa wallet ya terminados (resueltos
+//    o devueltos), para el filtro «Completados».
+// Cada duelo lleva el título y el resultado de su mercado: con eso la web dice
+// si se ganó o se perdió.
 onchainRouter.get('/api/onchain/duels', (req, res) => {
   const all = listIndexedDuels();
-  if (req.query.includeFinished === 'true') { res.json({ data: all }); return; }
+  if (req.query.includeFinished === 'true') { res.json({ data: all.map(withParentMarket) }); return; }
   const nowSec = Math.floor(Date.now() / 1000);
-  res.json({
-    data: all.filter((d) => {
-      if (d.status === 'Resolved' || d.status === 'Cancelled') return false;
-      // A duel also dies on its own expiry, independently of its market.
-      if (nowSec >= d.expiresTs) return false;
-      const market = getIndexedMarket(d.parentMarket);
-      if (!market) return false;
-      return !indexedMarketIsPastCutoff(market, nowSec);
-    }),
-  });
+  const wallet = typeof req.query.wallet === 'string' && req.query.wallet.length <= 64 ? req.query.wallet : '';
+  const isMine = (d: IndexedDuel) => !!wallet && (d.creator === wallet || d.rival === wallet);
+  const isFinished = (d: IndexedDuel) => d.status === 'Resolved' || d.status === 'Cancelled';
+  const canBeAccepted = (d: IndexedDuel) => {
+    if (d.status !== 'Open') return false;
+    // A duel also dies on its own expiry, independently of its market.
+    if (nowSec >= d.expiresTs) return false;
+    const market = getIndexedMarket(d.parentMarket);
+    return !!market && !indexedMarketIsPastCutoff(market, nowSec);
+  };
+  const completed = req.query.completed === '1' || req.query.completed === 'true';
+  const data = completed
+    ? all.filter((d) => isMine(d) && isFinished(d))
+    : all.filter((d) => canBeAccepted(d) || (isMine(d) && !isFinished(d)));
+  res.json({ data: data.map(withParentMarket) });
 });
+
+function withParentMarket(d: IndexedDuel) {
+  const market = getIndexedMarket(d.parentMarket);
+  return { ...d, marketTitle: market?.title ?? null, marketResult: market?.result ?? null };
+}
 
 onchainRouter.get('/api/onchain/dao-proposals', (_req, res) => {
   res.json({ data: listIndexedDaoProposals() });
