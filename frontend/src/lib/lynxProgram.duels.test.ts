@@ -75,6 +75,7 @@ describe('buildCreateDuelTx', () => {
       { key: duelVault, signer: false, writable: true },
       { key: creator, signer: true, writable: true },
       { key: SystemProgram.programId, signer: false, writable: false },
+      { key: lynx.riskLimitsPda(programId), signer: false, writable: true },
     ]);
   });
 
@@ -103,6 +104,7 @@ describe('buildAcceptDuelTx', () => {
       { key: lynx.duelVaultPda(duel, programId), signer: false, writable: true },
       { key: rival, signer: true, writable: true },
       { key: SystemProgram.programId, signer: false, writable: false },
+      { key: lynx.riskLimitsPda(programId), signer: false, writable: true },
     ]);
   });
 });
@@ -123,6 +125,7 @@ describe('buildCancelDuelTx', () => {
       { key: creator, signer: true, writable: true },
       { key: duel, signer: false, writable: true },
       { key: lynx.duelVaultPda(duel, programId), signer: false, writable: true },
+      { key: lynx.riskLimitsPda(programId), signer: false, writable: true },
     ]);
   });
 });

@@ -37,6 +37,8 @@ describe('buildBuyPositionSolTx (with slippage guard)', () => {
       lynx.positionPda(market, buyer, 'Yes', programId).toBase58(),
       buyer.toBase58(),
       SystemProgram.programId.toBase58(),
+      // RiskLimits goes last (exposure limits), as in BuyPositionSol in lib.rs.
+      lynx.riskLimitsPda(programId).toBase58(),
     ]);
   });
 

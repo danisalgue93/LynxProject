@@ -108,6 +108,11 @@ pub enum GovernanceAction {
     // con cancel_proposal. Requiere multisig completo en vez de una sola clave
     // admin (ver C3 del informe de auditoria).
     ResolveMarketAdmin { market: Pubkey, result: Outcome },
+    // Cambia los límites de exposición (RiskLimits). Se ejecuta con
+    // execute_set_risk_limits, con el mismo umbral y la misma hora de espera
+    // que el resto de acciones de gobierno. Añadida al final para no cambiar
+    // el número de las variantes anteriores.
+    SetRiskLimits { max_user_lamports: u64, max_market_lamports: u64, max_tvl_lamports: u64 },
 }
 
 impl GovernanceAction {
@@ -152,6 +157,30 @@ impl GovernanceProposal {
         + 8
         + 8
         + 1;
+}
+
+// Límites de exposición del protocolo (decisión de lanzamiento 4.3), en
+// lamports y solo para el SOL que se juega en mercados y duelos:
+// - max_user_lamports: lo máximo que una wallet puede tener en una posición
+//   (un resultado de un mercado) o poner en un duelo.
+// - max_market_lamports: lo máximo que puede acumular el bote de un mercado.
+// - max_tvl_lamports: lo máximo que puede haber en juego en todo el protocolo.
+// tvl_lamports es el SOL en juego ahora: sube al apostar o entrar en un duelo y
+// baja cuando el mercado se resuelve o el duelo se liquida, cancela o caduca.
+// Los fija el admin una vez (init_risk_limits) y después solo la firma
+// múltiple (GovernanceAction::SetRiskLimits + execute_set_risk_limits).
+#[account]
+pub struct RiskLimits {
+    pub config: Pubkey,
+    pub max_user_lamports: u64,
+    pub max_market_lamports: u64,
+    pub max_tvl_lamports: u64,
+    pub tvl_lamports: u64,
+    pub bump: u8,
+}
+
+impl RiskLimits {
+    pub const LEN: usize = 8 + 32 + 8 * 4 + 1;
 }
 
 #[account]

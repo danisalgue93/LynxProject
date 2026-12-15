@@ -38,3 +38,11 @@ logs/
 # ── Prisma ─────────────────────────────────────────────────────────────────────
 # Generated client is rebuilt on npm install; don't commit it
 backend/node_modules/.prisma/
+# Production secrets for docker-compose (keeper key, admin password hashes / TOTP).
+/secrets/
+
+# Copias de la base de datos (contienen datos de usuarios): nunca a Git
+backups/
+*.dump
+# Ajustes locales de Claude Code (permisos de esta máquina): no van a Git
+.claude/settings.local.json

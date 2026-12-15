@@ -32,6 +32,7 @@ import {
   buildRejectMarketResultTx,
   type OnChainOutcome,
 } from '@/src/lib/lynxProgram';
+import { RiskLimitsPanel } from './RiskLimitsPanel';
 
 const POLL_MS = 15_000;
 
@@ -448,6 +449,8 @@ function ResolutionBoard({ onLocked }: { onLocked: () => Promise<void> }) {
           })}
         </div>
       )}
+
+      <RiskLimitsPanel signAndSend={signAndSend} walletProblem={walletProblem} />
     </div>
   );
 }

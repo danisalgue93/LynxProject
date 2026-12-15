@@ -117,7 +117,7 @@ function MarketCardImpl({ market, onSelect }: MarketCardProps) {
                 )}
                 {!isLynx ? (
                   <div className="text-[6px] md:text-[8px] bg-[#9945FF]/10 border border-[#9945FF]/30 text-[#9945FF] px-1.5 py-0.5 rounded uppercase tracking-widest">
-                    {t('marketCard.lynxEmission', '+ 30% USER EMISSION')}
+                    {t('marketCard.lynxEmission', '+ 10% USER EMISSION')}
                   </div>
                 ) : (
                   <div className="text-[6px] md:text-[8px] bg-red-400/10 border border-red-400/30 text-red-400 px-1.5 py-0.5 rounded uppercase tracking-widest">

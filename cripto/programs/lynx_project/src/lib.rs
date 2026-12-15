@@ -6,7 +6,6 @@
 #![allow(unexpected_cfgs)]
 
 use anchor_lang::prelude::*;
-use anchor_lang::solana_program::{program::invoke, system_instruction};
 use anchor_spl::token::{self, Burn, Mint, MintTo, Token, TokenAccount, Transfer};
 
 pub mod constants;
@@ -207,11 +206,68 @@ pub mod lynx_project {
                 require!(threshold >= 1 && threshold <= multisig.signer_count, LynxError::InvalidThreshold);
                 multisig.threshold = threshold;
             }
-            GovernanceAction::ResolveMarketAdmin { .. } => {
+            GovernanceAction::ResolveMarketAdmin { .. } | GovernanceAction::SetRiskLimits { .. } => {
                 return err!(LynxError::ActionMismatch);
             }
         }
 
+        proposal.executed = true;
+        Ok(())
+    }
+
+    // Crea los límites de exposición, una sola vez. Lo hace el admin del
+    // protocolo al desplegar (igual que initialize_protocol); a partir de ahí
+    // solo se pueden cambiar con la firma múltiple (execute_set_risk_limits).
+    pub fn init_risk_limits(
+        ctx: Context<InitRiskLimits>,
+        max_user_lamports: u64,
+        max_market_lamports: u64,
+        max_tvl_lamports: u64,
+    ) -> Result<()> {
+        require_keys_eq!(ctx.accounts.admin.key(), ctx.accounts.config.admin, LynxError::Unauthorized);
+        require!(
+            max_user_lamports > 0 && max_market_lamports > 0 && max_tvl_lamports > 0,
+            LynxError::InvalidRiskLimits
+        );
+        let limits = &mut ctx.accounts.risk_limits;
+        limits.config = ctx.accounts.config.key();
+        limits.max_user_lamports = max_user_lamports;
+        limits.max_market_lamports = max_market_lamports;
+        limits.max_tvl_lamports = max_tvl_lamports;
+        limits.tvl_lamports = 0;
+        limits.bump = ctx.bumps.risk_limits;
+        Ok(())
+    }
+
+    // Variante de execute_action para GovernanceAction::SetRiskLimits, que
+    // necesita la cuenta RiskLimits. Mismas reglas: umbral alcanzado y hora de
+    // espera cumplida. Bajar un límite por debajo de lo que ya está en juego no
+    // mueve fondos: solo impide nuevas entradas hasta que baje.
+    pub fn execute_set_risk_limits(ctx: Context<ExecuteSetRiskLimits>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let proposal = &mut ctx.accounts.proposal;
+        require!(!proposal.executed, LynxError::ProposalAlreadyExecuted);
+        require!(!proposal.cancelled, LynxError::ProposalCancelled);
+        require!(now < proposal.expires_ts, LynxError::ProposalExpired);
+        require!(proposal.threshold_reached_ts != 0, LynxError::ThresholdNotMet);
+        require!(
+            now >= proposal.threshold_reached_ts.checked_add(GOVERNANCE_EXECUTION_DELAY_SECONDS).ok_or(LynxError::MathOverflow)?,
+            LynxError::TimelockNotElapsed
+        );
+        let (max_user_lamports, max_market_lamports, max_tvl_lamports) = match proposal.action {
+            GovernanceAction::SetRiskLimits { max_user_lamports, max_market_lamports, max_tvl_lamports } => {
+                (max_user_lamports, max_market_lamports, max_tvl_lamports)
+            }
+            _ => return err!(LynxError::ActionMismatch),
+        };
+        require!(
+            max_user_lamports > 0 && max_market_lamports > 0 && max_tvl_lamports > 0,
+            LynxError::InvalidRiskLimits
+        );
+        let limits = &mut ctx.accounts.risk_limits;
+        limits.max_user_lamports = max_user_lamports;
+        limits.max_market_lamports = max_market_lamports;
+        limits.max_tvl_lamports = max_tvl_lamports;
         proposal.executed = true;
         Ok(())
     }
@@ -276,6 +332,7 @@ pub mod lynx_project {
         finalize_market_and_fees(
             &mut ctx.accounts.config,
             &mut ctx.accounts.market,
+            &mut ctx.accounts.risk_limits,
             &ctx.accounts.vault.to_account_info(),
             &ctx.accounts.rewards_vault.to_account_info(),
             &ctx.accounts.treasury.to_account_info(),
@@ -400,14 +457,17 @@ pub mod lynx_project {
         require!(market.status == MarketStatus::Open || market.status == MarketStatus::Active, LynxError::MarketClosed);
         require!(now < market.cutoff_ts, LynxError::MarketClosed);
         enforce_market_slippage(market, outcome, max_price_bps)?;
+        enforce_market_limits(&mut ctx.accounts.risk_limits, market, ctx.accounts.position.amount, lamports)?;
 
-        invoke(
-            &system_instruction::transfer(&ctx.accounts.buyer.key(), &ctx.accounts.vault.key(), lamports),
-            &[
-                ctx.accounts.buyer.to_account_info(),
-                ctx.accounts.vault.to_account_info(),
-                ctx.accounts.system_program.to_account_info(),
-            ],
+        anchor_lang::system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                anchor_lang::system_program::Transfer {
+                    from: ctx.accounts.buyer.to_account_info(),
+                    to: ctx.accounts.vault.to_account_info(),
+                },
+            ),
+            lamports,
         )?;
 
         add_market_amounts(market, outcome, lamports)?;
@@ -508,7 +568,7 @@ pub mod lynx_project {
         if burn_amount > 0 {
             token::burn(
                 CpiContext::new(
-                    ctx.accounts.token_program.to_account_info(),
+                    ctx.accounts.token_program.key(),
                     Burn {
                         mint: ctx.accounts.lynx_mint.to_account_info(),
                         from: ctx.accounts.user_lynx_account.to_account_info(),
@@ -526,7 +586,7 @@ pub mod lynx_project {
         if net_amount > 0 {
             token::transfer(
                 CpiContext::new(
-                    ctx.accounts.token_program.to_account_info(),
+                    ctx.accounts.token_program.key(),
                     Transfer {
                         from: ctx.accounts.user_lynx_account.to_account_info(),
                         to: ctx.accounts.market_lynx_vault.to_account_info(),
@@ -582,13 +642,15 @@ pub mod lynx_project {
         require!(now < ctx.accounts.market.cutoff_ts, LynxError::MarketClosed);
         require!(now < expires_ts && expires_ts <= ctx.accounts.market.cutoff_ts, LynxError::InvalidExpiry);
 
-        invoke(
-            &system_instruction::transfer(&ctx.accounts.owner.key(), &ctx.accounts.escrow.key(), lamports),
-            &[
-                ctx.accounts.owner.to_account_info(),
-                ctx.accounts.escrow.to_account_info(),
-                ctx.accounts.system_program.to_account_info(),
-            ],
+        anchor_lang::system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                anchor_lang::system_program::Transfer {
+                    from: ctx.accounts.owner.to_account_info(),
+                    to: ctx.accounts.escrow.to_account_info(),
+                },
+            ),
+            lamports,
         )?;
 
         let order = &mut ctx.accounts.order;
@@ -634,6 +696,7 @@ pub mod lynx_project {
         require!(current_price_bps < ctx.accounts.order.limit_price_bps, LynxError::LimitNotReached);
 
         let amount = ctx.accounts.order.amount;
+        enforce_market_limits(&mut ctx.accounts.risk_limits, market, ctx.accounts.position.amount, amount)?;
         transfer_lamports(&ctx.accounts.escrow.to_account_info(), &ctx.accounts.vault.to_account_info(), amount)?;
         add_market_amounts(market, outcome, amount)?;
         write_position(
@@ -692,7 +755,7 @@ pub mod lynx_project {
 
         token::transfer(
             CpiContext::new(
-                ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.token_program.key(),
                 Transfer {
                     from: ctx.accounts.user_lynx_account.to_account_info(),
                     to: ctx.accounts.escrow.to_account_info(),
@@ -754,7 +817,7 @@ pub mod lynx_project {
         if burn_amount > 0 {
             token::burn(
                 CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
+                    ctx.accounts.token_program.key(),
                     Burn {
                         mint: ctx.accounts.lynx_mint.to_account_info(),
                         from: ctx.accounts.escrow.to_account_info(),
@@ -771,7 +834,7 @@ pub mod lynx_project {
         if net_amount > 0 {
             token::transfer(
                 CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
+                    ctx.accounts.token_program.key(),
                     Transfer {
                         from: ctx.accounts.escrow.to_account_info(),
                         to: ctx.accounts.market_lynx_vault.to_account_info(),
@@ -830,7 +893,7 @@ pub mod lynx_project {
         if amount > 0 {
             token::transfer(
                 CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
+                    ctx.accounts.token_program.key(),
                     Transfer {
                         from: ctx.accounts.escrow.to_account_info(),
                         to: ctx.accounts.owner_lynx_account.to_account_info(),
@@ -862,13 +925,15 @@ pub mod lynx_project {
         let sol_amount = spot_sol_amount(amount, price_scaled)?;
         require!(sol_amount >= MIN_ORDER_LAMPORTS, LynxError::InvalidAmount);
         require!(sol_amount <= MAX_ORDER_LAMPORTS, LynxError::InvalidAmount);
-        invoke(
-            &system_instruction::transfer(&ctx.accounts.owner.key(), &ctx.accounts.escrow.key(), sol_amount),
-            &[
-                ctx.accounts.owner.to_account_info(),
-                ctx.accounts.escrow.to_account_info(),
-                ctx.accounts.system_program.to_account_info(),
-            ],
+        anchor_lang::system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                anchor_lang::system_program::Transfer {
+                    from: ctx.accounts.owner.to_account_info(),
+                    to: ctx.accounts.escrow.to_account_info(),
+                },
+            ),
+            sol_amount,
         )?;
 
         let order = &mut ctx.accounts.order;
@@ -904,7 +969,7 @@ pub mod lynx_project {
 
         token::transfer(
             CpiContext::new(
-                ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.token_program.key(),
                 Transfer {
                     from: ctx.accounts.user_lynx_account.to_account_info(),
                     to: ctx.accounts.escrow.to_account_info(),
@@ -955,6 +1020,9 @@ pub mod lynx_project {
         let maker_is_buy = ctx.accounts.buy_order.created_ts <= ctx.accounts.sell_order.created_ts;
         let exec_price = if maker_is_buy { ctx.accounts.buy_order.price_scaled } else { ctx.accounts.sell_order.price_scaled };
         let sol_amount = spot_sol_amount(fill_amount, exec_price)?;
+        // A fill so small (or so cheap) that it rounds to 0 lamports would hand the
+        // seller's LYNX over for nothing (LYNX-006).
+        require!(sol_amount > 0, LynxError::InvalidAmount);
         let fee = bps(sol_amount, GLOBAL_TRADE_FEE_BPS)?;
         let net_to_seller = sol_amount.checked_sub(fee).ok_or(LynxError::MathOverflow)?;
 
@@ -994,7 +1062,7 @@ pub mod lynx_project {
         ];
         token::transfer(
             CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.token_program.key(),
                 Transfer {
                     from: ctx.accounts.sell_escrow.to_account_info(),
                     to: ctx.accounts.buyer_lynx_account.to_account_info(),
@@ -1051,7 +1119,7 @@ pub mod lynx_project {
         if remaining > 0 {
             token::transfer(
                 CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
+                    ctx.accounts.token_program.key(),
                     Transfer {
                         from: ctx.accounts.escrow.to_account_info(),
                         to: ctx.accounts.owner_lynx_account.to_account_info(),
@@ -1145,6 +1213,7 @@ pub mod lynx_project {
         finalize_market_and_fees(
             &mut ctx.accounts.config,
             &mut ctx.accounts.market,
+            &mut ctx.accounts.risk_limits,
             &ctx.accounts.vault.to_account_info(),
             &ctx.accounts.rewards_vault.to_account_info(),
             &ctx.accounts.treasury.to_account_info(),
@@ -1205,7 +1274,7 @@ pub mod lynx_project {
         if payout > 0 {
             token::transfer(
                 CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
+                    ctx.accounts.token_program.key(),
                     Transfer {
                         from: ctx.accounts.market_lynx_vault.to_account_info(),
                         to: ctx.accounts.claimant_lynx_account.to_account_info(),
@@ -1219,7 +1288,7 @@ pub mod lynx_project {
         if fee_share > 0 {
             token::transfer(
                 CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
+                    ctx.accounts.token_program.key(),
                     Transfer {
                         from: ctx.accounts.market_lynx_vault.to_account_info(),
                         to: ctx.accounts.treasury_lynx_account.to_account_info(),
@@ -1296,7 +1365,7 @@ pub mod lynx_project {
         let signer: &[&[&[u8]]] = &[&[b"config", &[ctx.accounts.config.bump]]];
         token::transfer(
             CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.token_program.key(),
                 Transfer {
                     from: ctx.accounts.market_lynx_vault.to_account_info(),
                     to: ctx.accounts.treasury_lynx_account.to_account_info(),
@@ -1312,6 +1381,10 @@ pub mod lynx_project {
     }
 
     pub fn mint_lynx_distribution(ctx: Context<MintLynxDistribution>) -> Result<()> {
+        // The emergency pause stops new LYNX from being minted (as documented on
+        // ProtocolConfig.paused); the position keeps lynx_minted = false, so the
+        // distribution simply happens once the protocol is unpaused (LYNX-007).
+        require!(!ctx.accounts.config.paused, LynxError::ProtocolPaused);
         let market = &ctx.accounts.market;
         require!(market.currency == Currency::SOL, LynxError::InvalidCurrency);
         require!(market.status == MarketStatus::Resolved, LynxError::InvalidStatus);
@@ -1328,24 +1401,27 @@ pub mod lynx_project {
         let total_micro_lynx = bps(base_micro_lynx, ratio_bps)?;
         let position_amount = ctx.accounts.position.amount;
         // FIRST prorate the whole-market emission down to THIS position's share of
-        // the pool, THEN split that share 85/0/15. Splitting `total_micro_lynx`
-        // directly and deriving dust as `total - allocated` was a supply-inflation
-        // bug: for any position smaller than the whole pool, `dust` became the
-        // entire un-emitted remainder (every OTHER participant's share), so each
-        // fractional participant minted the full market emission and dumped
-        // everyone else's LYNX into treasury. See mint_distribution_integration.rs.
+        // the pool, THEN split that share 10/10/60 (participant / treasury / order
+        // book; the other 20% of the formula is not minted). Splitting
+        // `total_micro_lynx` directly and deriving dust as `total - allocated` was a
+        // supply-inflation bug: for any position smaller than the whole pool,
+        // `dust` became the entire un-emitted remainder (every OTHER participant's
+        // share), so each fractional participant minted the full market emission
+        // and dumped everyone else's LYNX into treasury. See
+        // mint_distribution_integration.rs.
         let position_micro_lynx = mul_div(total_micro_lynx, position_amount, market.pool_total)?;
+        let emitted_micro_lynx = bps(position_micro_lynx, LYNX_EMITTED_BPS)?;
         let participant_amount = bps(position_micro_lynx, LYNX_PARTICIPANT_BPS)?;
         let treasury_amount_base = bps(position_micro_lynx, LYNX_TREASURY_BPS)?;
         let sale_amount = bps(position_micro_lynx, LYNX_INITIAL_SALE_BPS)?;
         // Each of the three amounts above is independently rounded down. The remainder
-        // ("dust") from that rounding — now bounded to a few micro-LYNX within this
+        // ("dust") from that rounding — bounded to a few micro-LYNX within this
         // position's own share — is routed to treasury instead of being lost, so the
-        // sum actually minted always equals position_micro_lynx exactly.
+        // sum actually minted always equals emitted_micro_lynx exactly.
         let allocated_amount = participant_amount
             .checked_add(treasury_amount_base).ok_or(LynxError::MathOverflow)?
             .checked_add(sale_amount).ok_or(LynxError::MathOverflow)?;
-        let dust_amount = position_micro_lynx.checked_sub(allocated_amount).ok_or(LynxError::MathOverflow)?;
+        let dust_amount = emitted_micro_lynx.checked_sub(allocated_amount).ok_or(LynxError::MathOverflow)?;
         let treasury_amount = treasury_amount_base.checked_add(dust_amount).ok_or(LynxError::MathOverflow)?;
 
         let signer: &[&[&[u8]]] = &[&[b"config", &[ctx.accounts.config.bump]]];
@@ -1393,7 +1469,7 @@ pub mod lynx_project {
 
         token::transfer(
             CpiContext::new(
-                ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.token_program.key(),
                 Transfer {
                     from: ctx.accounts.user_lynx_account.to_account_info(),
                     to: ctx.accounts.stake_vault.to_account_info(),
@@ -1423,7 +1499,7 @@ pub mod lynx_project {
         let signer: &[&[&[u8]]] = &[&[b"config", &[ctx.accounts.config.bump]]];
         token::transfer(
             CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.token_program.key(),
                 Transfer {
                     from: ctx.accounts.stake_vault.to_account_info(),
                     to: ctx.accounts.user_lynx_account.to_account_info(),
@@ -1479,14 +1555,18 @@ pub mod lynx_project {
             );
             ctx.accounts.config.protocol_duel_exposure = new_exposure;
         }
+        require!(amount <= ctx.accounts.risk_limits.max_user_lamports, LynxError::UserLimitExceeded);
+        add_tvl(&mut ctx.accounts.risk_limits, amount)?;
 
-        invoke(
-            &system_instruction::transfer(&ctx.accounts.creator.key(), &ctx.accounts.duel_vault.key(), amount),
-            &[
-                ctx.accounts.creator.to_account_info(),
-                ctx.accounts.duel_vault.to_account_info(),
-                ctx.accounts.system_program.to_account_info(),
-            ],
+        anchor_lang::system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                anchor_lang::system_program::Transfer {
+                    from: ctx.accounts.creator.to_account_info(),
+                    to: ctx.accounts.duel_vault.to_account_info(),
+                },
+            ),
+            amount,
         )?;
 
         let duel = &mut ctx.accounts.duel;
@@ -1525,14 +1605,18 @@ pub mod lynx_project {
         require!(outcome_is_tradeable(rival_outcome, ctx.accounts.parent_market.is_ternary), LynxError::InvalidOutcome);
         require!(ctx.accounts.rival.key() != duel.creator, LynxError::Unauthorized);
         require!(rival_outcome != duel.creator_outcome, LynxError::SameDuelOutcome);
+        require!(duel.amount <= ctx.accounts.risk_limits.max_user_lamports, LynxError::UserLimitExceeded);
+        add_tvl(&mut ctx.accounts.risk_limits, duel.amount)?;
 
-        invoke(
-            &system_instruction::transfer(&ctx.accounts.rival.key(), &ctx.accounts.duel_vault.key(), duel.amount),
-            &[
-                ctx.accounts.rival.to_account_info(),
-                ctx.accounts.duel_vault.to_account_info(),
-                ctx.accounts.system_program.to_account_info(),
-            ],
+        anchor_lang::system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                anchor_lang::system_program::Transfer {
+                    from: ctx.accounts.rival.to_account_info(),
+                    to: ctx.accounts.duel_vault.to_account_info(),
+                },
+            ),
+            duel.amount,
         )?;
 
         duel.rival = ctx.accounts.rival.key();
@@ -1590,6 +1674,7 @@ pub mod lynx_project {
             transfer_lamports(&ctx.accounts.duel_vault.to_account_info(), &ctx.accounts.recipient.to_account_info(), total.checked_sub(fee).ok_or(LynxError::MathOverflow)?)?;
         }
         duel.status = DuelStatus::Resolved;
+        release_tvl(&mut ctx.accounts.risk_limits, total);
         Ok(())
     }
 
@@ -1630,6 +1715,9 @@ pub mod lynx_project {
         } else {
             // Gana uno de los dos usuarios: se lleva TODO el bote menos el 10% de fee,
             // y ademas recibe el LYNX que aporto el protocolo como su posicion.
+            // El destino del SOL y del LYNX se fija aqui al ganador real, sea el
+            // creador o el rival (LYNX-001: antes la cuenta de LYNX estaba atada
+            // al creador y si ganaba el rival el duelo no se podia liquidar).
             let winner = if creator_wins { duel.creator } else { duel.rival };
             require_keys_eq!(ctx.accounts.recipient.key(), winner, LynxError::Unauthorized);
             require_keys_eq!(ctx.accounts.recipient_lynx_account.owner, winner, LynxError::Unauthorized);
@@ -1660,7 +1748,7 @@ pub mod lynx_project {
             let signer: &[&[&[u8]]] = &[&[b"config", &[ctx.accounts.config.bump]]];
             token::mint_to(
                 CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
+                    ctx.accounts.token_program.key(),
                     MintTo {
                         mint: ctx.accounts.lynx_mint.to_account_info(),
                         to: ctx.accounts.recipient_lynx_account.to_account_info(),
@@ -1685,6 +1773,7 @@ pub mod lynx_project {
             .config
             .protocol_duel_exposure
             .saturating_sub(ctx.accounts.duel.amount);
+        release_tvl(&mut ctx.accounts.risk_limits, pot);
         Ok(())
     }
 
@@ -1716,6 +1805,7 @@ pub mod lynx_project {
                 .saturating_sub(duel.amount);
         }
         duel.status = DuelStatus::Cancelled;
+        release_tvl(&mut ctx.accounts.risk_limits, duel.amount);
         Ok(())
     }
 
@@ -1747,6 +1837,7 @@ pub mod lynx_project {
                 .saturating_sub(duel.amount);
         }
         duel.status = DuelStatus::Cancelled;
+        release_tvl(&mut ctx.accounts.risk_limits, duel.amount);
         Ok(())
     }
 
@@ -1916,6 +2007,9 @@ pub struct BuyPositionSol<'info> {
     #[account(mut)]
     pub buyer: Signer<'info>,
     pub system_program: Program<'info, System>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
@@ -2069,6 +2163,9 @@ pub struct ExecutePredictionLimitOrderSol<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     pub system_program: Program<'info, System>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
@@ -2364,6 +2461,9 @@ pub struct FinalizeResolution<'info> {
     /// CHECK: checked against config.treasury
     #[account(mut, address = config.treasury)]
     pub treasury: UncheckedAccount<'info>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
@@ -2448,6 +2548,39 @@ pub struct ExecuteResolveMarketAdmin<'info> {
     /// CHECK: checked against config.treasury
     #[account(mut, address = config.treasury)]
     pub treasury: UncheckedAccount<'info>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
+}
+
+#[derive(Accounts)]
+pub struct InitRiskLimits<'info> {
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Box<Account<'info, ProtocolConfig>>,
+    #[account(
+        init,
+        payer = admin,
+        space = RiskLimits::LEN,
+        seeds = [b"risk_limits", config.key().as_ref()],
+        bump
+    )]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
+    // Must be config.admin (checked in the handler).
+    #[account(mut)]
+    pub admin: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ExecuteSetRiskLimits<'info> {
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Box<Account<'info, ProtocolConfig>>,
+    #[account(seeds = [b"multisig", config.key().as_ref()], bump = multisig.bump)]
+    pub multisig: Box<Account<'info, Multisig>>,
+    #[account(mut, has_one = multisig)]
+    pub proposal: Box<Account<'info, GovernanceProposal>>,
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
@@ -2673,6 +2806,9 @@ pub struct CreateDuel<'info> {
     #[account(mut)]
     pub creator: Signer<'info>,
     pub system_program: Program<'info, System>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
@@ -2688,11 +2824,17 @@ pub struct AcceptDuel<'info> {
     #[account(mut)]
     pub rival: Signer<'info>,
     pub system_program: Program<'info, System>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
 pub struct ResolveDuelSol<'info> {
-    #[account(seeds = [b"config"], bump = config.bump)]
+    // mut: resolve_duel_sol advances config.reward_per_token_scaled with the
+    // stakers' 5%. Without `mut` Anchor never wrote it back, so that SOL reached
+    // the rewards vault but no staker could ever claim it (LYNX-002).
+    #[account(mut, seeds = [b"config"], bump = config.bump)]
     pub config: Account<'info, ProtocolConfig>,
     #[account(seeds = [b"market", parent_market.id.to_le_bytes().as_ref()], bump = parent_market.bump)]
     pub parent_market: Box<Account<'info, Market>>,
@@ -2710,6 +2852,9 @@ pub struct ResolveDuelSol<'info> {
     // asi que la instruccion necesita el rewards vault.
     #[account(mut, seeds = [b"rewards_vault"], bump = rewards_vault.bump)]
     pub rewards_vault: Account<'info, RewardsVault>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
@@ -2722,20 +2867,20 @@ pub struct ResolveProtocolDuel<'info> {
     pub duel: Box<Account<'info, Duel>>,
     #[account(mut, seeds = [b"duel_vault", duel.key().as_ref()], bump = duel_vault.bump)]
     pub duel_vault: Account<'info, DuelVault>,
-    /// CHECK: checked against duel creator
+    /// CHECK: checked against the duel's winner in the handler (unused if the protocol wins)
     #[account(mut)]
     pub recipient: UncheckedAccount<'info>,
     #[account(mut, address = config.lynx_mint)]
     pub lynx_mint: Box<Account<'info, Mint>>,
     // The LYNX prize is minted here. This instruction is permissionless (anyone
-    // may crank a settled duel), so without an owner constraint the caller could
-    // pass their own token account and steal the winner's minted LYNX while the
-    // SOL leg still went to duel.creator. Pin it to the creator, mirroring the
-    // `position.owner == claimant.key()` check ClaimMarketLynx already enforces.
+    // may crank a settled duel), so the handler pins this account's owner to the
+    // real winner — creator OR rival — before minting; otherwise the caller could
+    // pass their own token account and take the winner's LYNX. It used to be
+    // pinned to duel.creator here, which made a rival win impossible to settle
+    // (LYNX-001). When the protocol wins nothing is minted and it is unused.
     #[account(
         mut,
-        constraint = recipient_lynx_account.mint == config.lynx_mint @ LynxError::InvalidCurrency,
-        constraint = recipient_lynx_account.owner == duel.creator @ LynxError::Unauthorized
+        constraint = recipient_lynx_account.mint == config.lynx_mint @ LynxError::InvalidCurrency
     )]
     pub recipient_lynx_account: Box<Account<'info, TokenAccount>>,
     /// CHECK: checked against config.treasury
@@ -2746,6 +2891,9 @@ pub struct ResolveProtocolDuel<'info> {
     #[account(mut, seeds = [b"rewards_vault"], bump = rewards_vault.bump)]
     pub rewards_vault: Account<'info, RewardsVault>,
     pub token_program: Program<'info, Token>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
@@ -2764,6 +2912,9 @@ pub struct CancelDuel<'info> {
     pub duel: Account<'info, Duel>,
     #[account(mut, seeds = [b"duel_vault", duel.key().as_ref()], bump = duel_vault.bump)]
     pub duel_vault: Account<'info, DuelVault>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
@@ -2788,6 +2939,9 @@ pub struct ExpireDuel<'info> {
     /// CHECK: the refund always goes to the duel's creator.
     #[account(mut, address = duel.creator @ LynxError::Unauthorized)]
     pub creator: UncheckedAccount<'info>,
+    // Límites de exposición (RiskLimits); va al final para no mover las demás cuentas.
+    #[account(mut, seeds = [b"risk_limits", config.key().as_ref()], bump = risk_limits.bump)]
+    pub risk_limits: Box<Account<'info, RiskLimits>>,
 }
 
 #[derive(Accounts)]
@@ -2898,9 +3052,13 @@ fn write_position(
     Ok(())
 }
 
+// Every argument is a distinct account the settlement touches; bundling them in
+// a struct would only hide which accounts move funds.
+#[allow(clippy::too_many_arguments)]
 fn finalize_market_and_fees<'info>(
     config: &mut Account<'info, ProtocolConfig>,
     market: &mut Account<'info, Market>,
+    risk_limits: &mut RiskLimits,
     vault: &AccountInfo<'info>,
     rewards_vault: &AccountInfo<'info>,
     treasury: &AccountInfo<'info>,
@@ -2952,6 +3110,12 @@ fn finalize_market_and_fees<'info>(
         market.mint_ratio_bps = market.mint_ratio_snapshot_bps;
     }
 
+    // The market's SOL is no longer "at stake" once it resolves: what is left in
+    // the vault is already owed to its winners (or the treasury).
+    if market.currency == Currency::SOL {
+        release_tvl(risk_limits, market.pool_total);
+    }
+
     if market.currency == Currency::SOL && market.pool_total > 0 {
         let reward_fee = bps(market.pool_total, STAKER_REWARD_FEE_BPS)?;
         let treasury_fee = bps(market.pool_total, TREASURY_EVENT_FEE_BPS)?;
@@ -2967,6 +3131,30 @@ fn finalize_market_and_fees<'info>(
         transfer_lamports(vault, treasury, treasury_fee)?;
     }
     Ok(())
+}
+
+// Exposure limits for SOL entering a market (RiskLimits): the wallet's position
+// on this outcome, the market's pool and the protocol-wide SOL at stake must all
+// stay within their caps. Reserves the TVL on success.
+fn enforce_market_limits(limits: &mut RiskLimits, market: &Market, position_amount: u64, lamports: u64) -> Result<()> {
+    let new_position = position_amount.checked_add(lamports).ok_or(LynxError::MathOverflow)?;
+    require!(new_position <= limits.max_user_lamports, LynxError::UserLimitExceeded);
+    let new_pool = market.pool_total.checked_add(lamports).ok_or(LynxError::MathOverflow)?;
+    require!(new_pool <= limits.max_market_lamports, LynxError::MarketLimitExceeded);
+    add_tvl(limits, lamports)
+}
+
+fn add_tvl(limits: &mut RiskLimits, lamports: u64) -> Result<()> {
+    let new_tvl = limits.tvl_lamports.checked_add(lamports).ok_or(LynxError::MathOverflow)?;
+    require!(new_tvl <= limits.max_tvl_lamports, LynxError::TvlLimitExceeded);
+    limits.tvl_lamports = new_tvl;
+    Ok(())
+}
+
+// Saturating: markets and duels opened before RiskLimits existed were never
+// counted, and releasing them must not block their settlement.
+fn release_tvl(limits: &mut RiskLimits, lamports: u64) {
+    limits.tvl_lamports = limits.tvl_lamports.saturating_sub(lamports);
 }
 
 fn outcome_is_tradeable(outcome: Outcome, is_ternary: bool) -> bool {
@@ -3083,7 +3271,7 @@ fn mint_to_lynx<'info>(
     }
     token::mint_to(
         CpiContext::new_with_signer(
-            token_program.to_account_info(),
+            token_program.key(),
             MintTo {
                 mint: lynx_mint.to_account_info(),
                 to: to.to_account_info(),
@@ -3292,13 +3480,31 @@ mod math_tests {
         // Same order production uses: prorate emission to the position, then split.
         let position_micro_lynx = mul_div(base_micro_lynx, position, pool_total).unwrap();
         let got = bps(position_micro_lynx, LYNX_PARTICIPANT_BPS).unwrap();
-        // 30% participant share of this position's 10% (= 1e8 micro-LYNX) share.
-        assert_eq!(got, 30_000_000);
+        // 10% participant share of this position's 10% (= 1e8 micro-LYNX) share.
+        assert_eq!(got, 10_000_000);
     }
 
-    /// The three-way LYNX split must never mint more than the computed total.
+    /// The three-way LYNX split mints 80% of the tier formula: 10% participants,
+    /// 10% treasury, 60% order book; the other 20% is never minted.
     #[test]
     fn lynx_distribution_split_never_exceeds_total() {
-        assert_eq!(LYNX_PARTICIPANT_BPS + LYNX_TREASURY_BPS + LYNX_INITIAL_SALE_BPS, BPS_DENOMINATOR);
+        assert_eq!(LYNX_PARTICIPANT_BPS, 1_000);
+        assert_eq!(LYNX_EMITTED_BPS, LYNX_PARTICIPANT_BPS + LYNX_TREASURY_BPS + LYNX_INITIAL_SALE_BPS);
+        assert_eq!(LYNX_EMITTED_BPS, 8_000);
+    }
+
+    /// Betting X on both sides of a binary market costs the 10% event fee
+    /// (0.2·X) and, in tier 1, gives the participants 10% of 2·X LYNX (0.2·X).
+    /// So LYNX obtained that way costs 1 SOL each — no cheaper than the 1:1
+    /// listing price (risk E-1).
+    #[test]
+    fn betting_both_sides_does_not_mint_lynx_below_listing_price() {
+        let x = 10 * LAMPORTS_PER_SOL;
+        let pool = 2 * x;
+        let fee_lamports = bps(pool, EVENT_PROTOCOL_FEE_BPS).unwrap();
+        let formula_micro_lynx = bps(pool / LAMPORTS_TO_MICRO_LYNX_DENOMINATOR, RATIO_TIER_1_BPS).unwrap();
+        let participants_micro_lynx = bps(formula_micro_lynx, LYNX_PARTICIPANT_BPS).unwrap();
+        // lamports paid per micro-LYNX received; 1 SOL per LYNX = 1_000.
+        assert!(fee_lamports / participants_micro_lynx >= LAMPORTS_TO_MICRO_LYNX_DENOMINATOR);
     }
 }

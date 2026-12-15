@@ -54,8 +54,22 @@ export function describeConnectionProblem(message: string): ConnectionProblem | 
     : { key: 'errors.serverUnreachable', fallback: 'Cannot reach the LYNX server. Check your connection and try again.' };
 }
 
+// Exposure-limit refusals from the program (error.rs: 6059…6061), as the wallet
+// reports them ("custom program error: 0x17ab"). The limits are decided by the
+// admins (launch decision 4.3) and enforced on-chain.
+const LIMIT_ERRORS: Record<string, ConnectionProblem> = {
+  '0x17ab': { key: 'errors.userLimit', fallback: 'This would go over the maximum a single wallet can have in one bet or duel.' },
+  '0x17ac': { key: 'errors.marketLimit', fallback: 'This market has reached its maximum pool. Try a smaller amount.' },
+  '0x17ad': { key: 'errors.tvlLimit', fallback: 'The platform has reached its maximum amount at stake. Try again later or with a smaller amount.' },
+};
+
+export function describeLimitError(message: string): ConnectionProblem | null {
+  const code = /custom program error: (0x[0-9a-f]+)/i.exec(message)?.[1]?.toLowerCase();
+  return code ? LIMIT_ERRORS[code] ?? null : null;
+}
+
 function translateKnown(message: string): string {
-  const problem = describeConnectionProblem(message);
+  const problem = describeConnectionProblem(message) ?? describeLimitError(message);
   const key = problem?.key ?? KNOWN_BACKEND_MESSAGES[message];
   if (!key) return message;
   const fallback = problem?.fallback ?? message;

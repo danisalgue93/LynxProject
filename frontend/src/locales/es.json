@@ -1,7 +1,7 @@
 {
   "common": {
     "search": "Buscar mercados...",
-    "connectWallet": "Conectar Billetera",
+    "connectWallet": "Conecta tu wallet (Phantom o Solflare) para hacer esto.",
     "logIn": "Inicio",
     "signUp": "Registro",
     "authModalTitle": "Conecta tu Billetera",
@@ -26,7 +26,8 @@
     "emptyPortfolioTitle": "Portafolio Vacío",
     "emptyPortfolioDescription": "Inicia sesión para ver tu portafolio y tus posiciones en mercados.",
     "signUpLogin": "Registrarse / Iniciar sesión",
-    "processingEllipsis": "Procesando..."
+    "processingEllipsis": "Procesando...",
+    "notOnChain": "Esto no está en la cadena de bloques, así que no se puede usar. Recarga la página y vuelve a probar."
   },
   "auth": {
     "resetEmailSent": "Instrucciones para restablecer la contraseña enviadas.",
@@ -66,7 +67,9 @@
     "loginRequiredTitle": "Inicio de sesión requerido",
     "passwordsMismatch": "Las contraseñas nuevas no coinciden",
     "thisAction": "continuar",
-    "walletAccount": "Cuenta de cartera"
+    "walletAccount": "Cuenta de cartera",
+    "walletOnlySubtitle": "Conecta tu wallet de Solana (Phantom o Solflare) y firma un mensaje para demostrar que es tuya. Firmar no mueve ningún fondo.",
+    "noWalletHint": "¿Aún no tienes wallet? Instala Phantom (phantom.app), crea una wallet y vuelve. Puedes comprar SOL con tarjeta desde tu cuenta."
   },
   "status": {
     "OPEN": "ABIERTO",
@@ -211,7 +214,7 @@
     "claiming": "Reclamando...",
     "claimPayout": "Reclamar payout",
     "marketResolvedWon": "Mercado resuelto - gano {{result}}",
-    "userEmissionShare": "30% de Emisión para Usuarios"
+    "userEmissionShare": "10% de Emisión para Usuarios"
   },
   "marketCard": {
     "special": "Especial",
@@ -221,7 +224,7 @@
     "liquidity": "Liquidez",
     "price": "Precio",
     "estReward": "Gana Est.",
-    "lynxEmission": "+ 30% EMISION USUARIO",
+    "lynxEmission": "+ 10% EMISIÓN USUARIO",
     "lynxBurn": "15% QUEMA LYNX",
     "yes": "SÍ",
     "no": "NO",
@@ -239,7 +242,7 @@
     "endingSoon": "Terminando Pronto",
     "newest": "Más Recientes",
     "noActiveMarkets": "No Hay Mercados Activos",
-    "noMarketsDesc": "Conecta tu billetera para cargar contratos o desplegar datos iniciales.",
+    "noMarketsDesc": "Ahora mismo no hay mercados abiertos. Vuelve pronto: los nuevos mercados aparecerán aquí.",
     "createMarket": "Crear mercado",
     "category": "Categoría",
     "sortBy": "Ordenar por",
@@ -279,7 +282,7 @@
     "step2Title": "Tarifas del Protocolo",
     "step2Content": "Se aplica una comision del 10% al volumen del evento: 5% para los stakers de LYNX y 5% para la tesoreria. Es la unica comision del sistema y se aplica igual a eventos, duelos 1v1 y duelos 1v1vP.",
     "step3Title": "Emisión de LYNX",
-    "step3Content": "La emision base es 1 LYNX por cada 1 SOL apostado en eventos SOL resueltos, pero el porcentaje se reduce por tramos segun el LYNX ya en circulacion (100% al inicio, bajando hasta 2,5%). Del LYNX emitido: 30% a usuarios, 10% a tesoreria y 60% al order book.",
+    "step3Content": "La emision base es 1 LYNX por cada 1 SOL apostado en eventos SOL resueltos, pero el porcentaje se reduce por tramos segun el LYNX ya en circulacion (100% al inicio, bajando hasta 2,5%). De esa cantidad se emite un 10% para los usuarios, un 10% para la tesorería y un 60% para el libro de órdenes; el 20% restante no se emite.",
     "step4Title": "Mercado Inicial y Secundario",
     "step4Content": "El 60% del LYNX emitido se vende a través de Libro de Órdenes. El precio está 100% definido por la oferta y la demanda del mercado libre.",
     "step5Title": "Comisiones y Tesoreria",
@@ -427,7 +430,8 @@
     "optB": "OPC B",
     "myOpenOrders": "Mis Órdenes Abiertas",
     "cancelSuccess": "Orden cancelada correctamente.",
-    "depositSol": "Depositar SOL"
+    "depositSol": "Depositar SOL",
+    "sellFromReserve": "Vender desde la reserva del libro (60 % de la emisión)"
   },
   "portfolio": {
     "invalidSolAmount": "Introduce una cantidad de SOL válida.",
@@ -503,7 +507,8 @@
     "unstakeLynx": "Quitar Stake de LYNX",
     "stakeTabLabel": "Stake",
     "unstakeTabLabel": "Quitar Stake",
-    "connectedViaEmail": "Conectado mediante email"
+    "connectedViaEmail": "Conectado mediante email",
+    "selfCustodyNote": "Tus SOL y LYNX siempre están en tu propia wallet. LYNX nunca guarda tus fondos: cada apuesta, duelo y orden la firmas tú y queda en la cadena de bloques."
   },
   "governance": {
     "needStakeToVote": "Para votar necesitas tener LYNX bloqueados (staking) desde antes de que se creara la propuesta.",
@@ -602,7 +607,10 @@
     "tooManyRequests": "Demasiados intentos seguidos. Espera unos minutos y vuelve a probar.",
     "solanaUnreachable": "No se puede conectar con la red de Solana ahora mismo. Vuelve a probar en unos minutos.",
     "solanaBusy": "La red de Solana está saturada ahora mismo. Vuelve a probar en un minuto.",
-    "serverUnreachable": "No se puede conectar con el servidor de LYNX. Comprueba tu conexión y vuelve a probar."
+    "serverUnreachable": "No se puede conectar con el servidor de LYNX. Comprueba tu conexión y vuelve a probar.",
+    "userLimit": "Esto supera el máximo que una wallet puede tener en una apuesta o un duelo.",
+    "marketLimit": "Este mercado ha llegado a su bote máximo. Prueba con una cantidad menor.",
+    "tvlLimit": "La plataforma ha llegado al máximo de dinero en juego. Vuelve a probar más tarde o con una cantidad menor."
   },
   "admin": {
     "badge": "Administración",
@@ -665,8 +673,33 @@
       "noFunds": "Esta wallet no tiene SOL suficiente para pagar la comisión de la red.",
       "raced": "Se acaba de crear otra propuesta a la vez. Actualiza y vuelve a probar.",
       "unknown": "Algo ha fallado. Actualiza y vuelve a probar.",
-      "mismatch": "Lo que enseña la página no coincide con lo que hay en la cadena, así que no se ha firmado nada. Actualiza; si vuelve a pasar, avisa."
+      "mismatch": "Lo que enseña la página no coincide con lo que hay en la cadena, así que no se ha firmado nada. Actualiza; si vuelve a pasar, avisa.",
+      "timelock": "Todavía no ha pasado la hora de espera desde la segunda firma.",
+      "invalidLimits": "Todos los límites tienen que ser mayores que cero."
     },
-    "fullyApproved": "Aprobada por las dos wallets: {{result}}. Se está resolviendo y pagando automáticamente…"
+    "fullyApproved": "Aprobada por las dos wallets: {{result}}. Se está resolviendo y pagando automáticamente…",
+    "limits": {
+      "title": "Límites de exposición",
+      "subtitle": "Máximo por wallet en una apuesta o duelo, por mercado y en total. El programa los aplica en cada apuesta y duelo.",
+      "perUser": "Por wallet (apuesta o duelo)",
+      "perMarket": "Por mercado",
+      "total": "Total en juego",
+      "atStakeNow": "En juego ahora",
+      "missingYouCreate": "Todavía no hay límites en la cadena: hasta que se creen, nadie puede apostar ni entrar en duelos. Créalos aquí debajo.",
+      "missingOther": "Todavía no hay límites en la cadena: hasta que se creen, nadie puede apostar ni entrar en duelos. Solo puede crearlos la wallet administradora del protocolo ({{wallet}}).",
+      "propose": "Proponer nuevos límites",
+      "create": "Crear límites",
+      "created": "Límites creados. A partir de ahora todas las apuestas y duelos los respetan.",
+      "proposed": "Propuesta enviada. Ahora la otra wallet tiene que aprobarla.",
+      "proposalValues": "{{user}} por wallet · {{market}} por mercado · {{total}} en total",
+      "proposedBy": "Propuesta de {{wallet}}.",
+      "ready": "Aprobada por las dos wallets: ya se puede aplicar (el servidor también la aplica solo).",
+      "waitingDelay": "Aprobada por las dos wallets. Se puede aplicar a partir del {{date}}.",
+      "waitingApproval": "Esperando a que la otra wallet la apruebe.",
+      "approve": "Aprobar",
+      "approved": "Aprobada. Los nuevos límites se aplican dentro de una hora.",
+      "apply": "Aplicar ya",
+      "applied": "Nuevos límites aplicados."
+    }
   }
 }

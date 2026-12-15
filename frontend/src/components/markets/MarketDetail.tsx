@@ -27,7 +27,6 @@ import { apiUrl } from "@/src/lib/api";
 import { getTxExplorerUrl } from "@/src/lib/explorer";
 import { useTranslation } from "react-i18next";
 import { useWallet } from "@solana/wallet-adapter-react";
-import { getManagedWalletAddress, useManagedAuthSession } from "@/src/lib/auth";
 
 interface MarketDetailProps {
   market: Market;
@@ -169,8 +168,7 @@ export function MarketDetail({
   const { executeTransaction } = useBlockchainTransaction();
   const { addToast } = useToast();
   const { publicKey } = useWallet();
-  const managedSession = useManagedAuthSession();
-  const currentWallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession) || undefined;
+  const currentWallet = publicKey?.toBase58() || undefined;
   const [marketDuels, setMarketDuels] = useState<Duel[]>([]);
   const [bookBids, setBookBids] = useState<OrderBookEntry[]>([]);
   const [bookAsks, setBookAsks] = useState<OrderBookEntry[]>([]);
@@ -415,7 +413,9 @@ export function MarketDetail({
   const netPool = newTotalPool * (1 - PROTOCOL_FEE);
   const totalPayout = netPool * shareOfPool;
 
-  const lynxDrop = parsedAmount * 0.3;
+  // Users receive 10% of the tier formula (SOL bet × tier, 1:1 at launch);
+  // the 20% that used to go to users is no longer minted (decision 2026-12-14).
+  const lynxDrop = parsedAmount * 0.1;
   // ----------------------------------
 
   return (
@@ -991,7 +991,7 @@ export function MarketDetail({
                             +{lynxDrop.toFixed(2)}
                           </span>
                           <span className="text-[6px] md:text-[7px] text-[#9945FF]/70 uppercase tracking-widest">
-                            {t('marketDetail.userEmissionShare', '30% User Emission Share')}
+                            {t('marketDetail.userEmissionShare', '10% User Emission Share')}
                           </span>
                         </div>
                       </div>

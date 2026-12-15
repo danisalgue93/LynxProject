@@ -1,5 +1,7 @@
 # External audit review — 2026-07-20
 
+> **Histórico (2026-07-20).** Auditoría vigente: [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md).
+
 An external bug report (`LynxProject_informe_bugs`) flagged 7 issues (2 high, 1
 medium, 4 low). Each was re-verified directly against the source before any
 change. **All 7 were real**; all 7 are now fixed. One (BAJA-2) was partly a false

@@ -7,6 +7,8 @@
 // and tx signatures. This drives the real Socket.IO server end to end.
 
 import request from 'supertest';
+import nacl from 'tweetnacl';
+import bs58 from 'bs58';
 import { io as ioClient, type Socket } from 'socket.io-client';
 import type { AddressInfo } from 'net';
 import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
@@ -35,13 +37,17 @@ afterAll(async () => {
   await new Promise<void>((resolve) => httpServer.close(() => resolve()));
 });
 
-async function registerUser(label: string): Promise<{ token: string; wallet: string }> {
-  const res = await request(app)
-    .post('/auth/register')
-    .send({ email: `${label}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@lynx.local`, password: 'password123', displayName: label })
-    .expect(201);
-  const wallet = res.body.user?.managedWalletAddress as string | undefined;
-  if (!wallet) throw new Error(`registerUser(${label}): no managedWalletAddress — is NODE_ENV=test set?`);
+// Wallet login with a fresh keypair: the only way in since email accounts were
+// removed (2026-12-14).
+async function registerUser(_label: string): Promise<{ token: string; wallet: string }> {
+  const kp = nacl.sign.keyPair();
+  const wallet = bs58.encode(kp.publicKey);
+  const signatureMessage = JSON.stringify({
+    app: 'lynx', action: 'LYNX_LOGIN', wallet, issuedAt: new Date().toISOString(),
+    nonce: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  });
+  const signature = Buffer.from(nacl.sign.detached(new TextEncoder().encode(signatureMessage), kp.secretKey)).toString('base64');
+  const res = await request(app).post('/auth/wallet-login').send({ wallet, signatureMessage, signature }).expect(200);
   return { token: res.body.token as string, wallet };
 }
 

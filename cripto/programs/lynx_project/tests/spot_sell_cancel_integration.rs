@@ -7,10 +7,11 @@
 use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData, ToAccountMetas};
 use lynx_project::state::{ProtocolConfig, SpotOrder, SpotOrderSide, SpotOrderStatus};
 use solana_program_test::ProgramTest;
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account, instruction::Instruction, native_token::LAMPORTS_PER_SOL,
     program_option::COption, program_pack::Pack, pubkey::Pubkey, rent::Rent,
-    signature::{Keypair, Signer}, system_program, transaction::Transaction,
+    signature::{Keypair, Signer}, transaction::Transaction,
 };
 use std::str::FromStr;
 
@@ -64,7 +65,7 @@ async fn cancel_spot_sell_refunds_the_remaining_lynx() {
     pt.add_account(owner_lynx, spl_token_account(lynx_mint, owner.pubkey(), 0));
     let mut ctx = pt.start_with_context().await;
     ctx.set_account(&owner.pubkey(), &Account {
-        lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0,
+        lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0,
     }.into());
 
     let ix = Instruction {

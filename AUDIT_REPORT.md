@@ -1,5 +1,7 @@
 # LynxProject audit report
 
+> **Histórico.** Auditoría vigente: [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md).
+
 Audit date: 2026-05-23
 
 ## Scope reviewed

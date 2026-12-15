@@ -1,5 +1,7 @@
 # LYNX MARKET
 
+> **Aviso (2026-12-15):** parte de este documento está desactualizada (versiones, variables `TREASURY_SECRET_KEY` / `MANAGED_WALLET_SEED`, registro con correo). La documentación vigente está en [docs/](docs/PROJECT_MASTER.md); empieza por [docs/SESSION_CONTEXT.md](docs/SESSION_CONTEXT.md).
+
 > Decentralized P2P prediction markets and 1v1 duels on Solana.
 
 ## Documentation

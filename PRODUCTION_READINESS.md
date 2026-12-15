@@ -1,5 +1,7 @@
 # Lynx Production Readiness
 
+> **Histórico (2026-07-17).** Sustituido por [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md).
+
 > **Last verified against the code:** 2026-07-17. Every claim below was checked
 > against the source on that date, not carried over from a previous revision. If
 > you are reading this long after that date, re-check rather than trust it.

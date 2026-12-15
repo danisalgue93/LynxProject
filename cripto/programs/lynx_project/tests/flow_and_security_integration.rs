@@ -14,7 +14,7 @@
 //!     their own account and steal the minted LYNX while the SOL leg still paid
 //!     the creator. The added `owner == duel.creator` constraint must now reject it.
 
-use anchor_lang::{AccountSerialize, InstructionData, ToAccountMetas};
+use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData, ToAccountMetas};
 use lynx_project::constants::MAX_PROTOCOL_DUEL_EXPOSURE_LAMPORTS;
 use lynx_project::error::LynxError;
 use lynx_project::state::{
@@ -22,6 +22,7 @@ use lynx_project::state::{
     ProtocolConfig, RewardsVault,
 };
 use solana_program_test::{BanksClientError, ProgramTest, ProgramTestContext};
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account,
     clock::Clock,
@@ -32,7 +33,6 @@ use solana_sdk::{
     pubkey::Pubkey,
     rent::Rent,
     signature::{Keypair, Signer},
-    system_program,
     transaction::{Transaction, TransactionError},
 };
 
@@ -63,7 +63,7 @@ fn program_account(data: Vec<u8>, extra_lamports: u64) -> Account {
 }
 
 fn funded_wallet(lamports: u64) -> Account {
-    Account { lamports, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }
+    Account { lamports, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }
 }
 
 /// A validly-packed SPL token account owned (in the SPL sense) by `token_owner`,
@@ -207,14 +207,27 @@ async fn full_market_lifecycle_pays_the_winner() {
     let payer_key = ctx.payer.pubkey();
     process(&mut ctx, Instruction {
         program_id: pid,
-        accounts: lynx_project::accounts::InitSupplyTwap { config, supply_twap, payer: payer_key, system_program: system_program::id() }.to_account_metas(None),
+        accounts: lynx_project::accounts::InitSupplyTwap { config, supply_twap, payer: payer_key, system_program: system_program::ID }.to_account_metas(None),
         data: lynx_project::instruction::InitSupplyTwap {}.data(),
     }, &[]).await;
+
+    // 0b. Exposure limits (RiskLimits), created once by the protocol admin.
+    //     20 SOL per position, 100 SOL per market, 1 000 SOL in total.
+    let (risk_limits, _) = Pubkey::find_program_address(&[b"risk_limits", config.as_ref()], &pid);
+    process(&mut ctx, Instruction {
+        program_id: pid,
+        accounts: lynx_project::accounts::InitRiskLimits { config, risk_limits, admin: admin.pubkey(), system_program: system_program::ID }.to_account_metas(None),
+        data: lynx_project::instruction::InitRiskLimits {
+            max_user_lamports: 20 * LAMPORTS_PER_SOL,
+            max_market_lamports: 100 * LAMPORTS_PER_SOL,
+            max_tvl_lamports: 1_000 * LAMPORTS_PER_SOL,
+        }.data(),
+    }, &[&admin]).await;
 
     // 1. create_market (admin)
     process(&mut ctx, Instruction {
         program_id: pid,
-        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: admin.pubkey(), system_program: system_program::id(), multisig }.to_account_metas(None),
+        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: admin.pubkey(), system_program: system_program::ID, multisig }.to_account_metas(None),
         data: lynx_project::instruction::CreateMarket {
             market_id,
             title: "BTC > 100k".to_string(),
@@ -232,7 +245,7 @@ async fn full_market_lifecycle_pays_the_winner() {
     for (better, pos, outcome) in [(&winner, winner_pos, Outcome::Yes), (&loser, loser_pos, Outcome::No)] {
         process(&mut ctx, Instruction {
             program_id: pid,
-            accounts: lynx_project::accounts::BuyPositionSol { config, market: market_pda, vault: vault_pda, position: pos, buyer: better.pubkey(), system_program: system_program::id() }.to_account_metas(None),
+            accounts: lynx_project::accounts::BuyPositionSol { config, market: market_pda, vault: vault_pda, position: pos, buyer: better.pubkey(), system_program: system_program::ID, risk_limits }.to_account_metas(None),
             data: lynx_project::instruction::BuyPositionSol { outcome, lamports: 10 * LAMPORTS_PER_SOL, max_price_bps: 10_000 }.data(),
         }, &[better]).await;
     }
@@ -246,7 +259,7 @@ async fn full_market_lifecycle_pays_the_winner() {
         let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
         let ix = Instruction {
             program_id: pid,
-            accounts: lynx_project::accounts::BuyPositionSol { config, market: market_pda, vault: vault_pda, position: winner_pos, buyer: winner.pubkey(), system_program: system_program::id() }.to_account_metas(None),
+            accounts: lynx_project::accounts::BuyPositionSol { config, market: market_pda, vault: vault_pda, position: winner_pos, buyer: winner.pubkey(), system_program: system_program::ID, risk_limits }.to_account_metas(None),
             data: lynx_project::instruction::BuyPositionSol { outcome: Outcome::Yes, lamports: LAMPORTS_PER_SOL, max_price_bps: 4000 }.data(),
         };
         let mut tx = Transaction::new_with_payer(&[ix], Some(&ctx.payer.pubkey()));
@@ -258,6 +271,11 @@ async fn full_market_lifecycle_pays_the_winner() {
             other => panic!("expected Custom({LYNX_ERROR_SLIPPAGE_EXCEEDED}) SlippageExceeded, got: {other:?}"),
         }
     }
+
+    // The two 10 SOL bets are now at stake.
+    let rl = lynx_project::state::RiskLimits::try_deserialize(
+        &mut ctx.banks_client.get_account(risk_limits).await.unwrap().unwrap().data.as_slice()).unwrap();
+    assert_eq!(rl.tvl_lamports, 20 * LAMPORTS_PER_SOL, "both bets count towards the SOL at stake");
 
     // 3. cut off at cutoff_ts
     set_clock(&mut ctx, 10, cutoff_ts).await;
@@ -272,7 +290,7 @@ async fn full_market_lifecycle_pays_the_winner() {
     let (proposal, _) = Pubkey::find_program_address(&[b"gov_proposal", multisig.as_ref(), &0u64.to_le_bytes()], &pid);
     process(&mut ctx, Instruction {
         program_id: pid,
-        accounts: lynx_project::accounts::ProposeAction { config, multisig, proposal, proposer: admin.pubkey(), system_program: system_program::id() }.to_account_metas(None),
+        accounts: lynx_project::accounts::ProposeAction { config, multisig, proposal, proposer: admin.pubkey(), system_program: system_program::ID }.to_account_metas(None),
         data: lynx_project::instruction::ProposeAction {
             action: GovernanceAction::ResolveMarketAdmin { market: market_pda, result: Outcome::Yes },
         }.data(),
@@ -290,6 +308,7 @@ async fn full_market_lifecycle_pays_the_winner() {
             program_id: pid,
             accounts: lynx_project::accounts::ExecuteResolveMarketAdmin {
                 config, multisig, proposal, supply_twap, market: market_pda, vault: vault_pda, rewards_vault, treasury: treasury.pubkey(),
+                risk_limits,
             }.to_account_metas(None),
             data: lynx_project::instruction::ExecuteResolveMarketAdmin {}.data(),
         };
@@ -298,6 +317,9 @@ async fn full_market_lifecycle_pays_the_winner() {
         tx.sign(&[&ctx.payer, &second_signer], blockhash);
         ctx.banks_client.process_transaction(tx).await.expect("the second signature must resolve the market");
     }
+    let rl = lynx_project::state::RiskLimits::try_deserialize(
+        &mut ctx.banks_client.get_account(risk_limits).await.unwrap().unwrap().data.as_slice()).unwrap();
+    assert_eq!(rl.tvl_lamports, 0, "a resolved market's SOL is no longer at stake");
 
     // 6. winner claims
     let before = ctx.banks_client.get_balance(winner.pubkey()).await.unwrap();
@@ -339,7 +361,7 @@ async fn create_market_refuses_an_oracle_other_than_the_multisig() {
 
     let ix = Instruction {
         program_id: pid,
-        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: admin.pubkey(), system_program: system_program::id(), multisig }.to_account_metas(None),
+        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: admin.pubkey(), system_program: system_program::ID, multisig }.to_account_metas(None),
         data: lynx_project::instruction::CreateMarket {
             market_id,
             title: "Oracle = admin".to_string(),
@@ -389,7 +411,7 @@ async fn create_market_as(creator_is: &str) -> Result<(), BanksClientError> {
 
     let ix = Instruction {
         program_id: pid,
-        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: creator.pubkey(), system_program: system_program::id(), multisig }.to_account_metas(None),
+        accounts: lynx_project::accounts::CreateMarket { config, market: market_pda, vault: vault_pda, admin: creator.pubkey(), system_program: system_program::ID, multisig }.to_account_metas(None),
         data: lynx_project::instruction::CreateMarket {
             market_id,
             title: "Created by a multisig signer".to_string(),
@@ -479,6 +501,11 @@ async fn protocol_duel_rejects_foreign_lynx_account() {
     // The attack: a LYNX token account owned by the ATTACKER, not the creator.
     let attacker_lynx = Pubkey::new_unique();
     pt.add_account(attacker_lynx, spl_token_account(lynx_mint, attacker.pubkey()));
+    let (risk_limits, risk_limits_bump) = Pubkey::find_program_address(&[b"risk_limits", config.as_ref()], &pid);
+    pt.add_account(risk_limits, program_account(account_bytes(&lynx_project::state::RiskLimits {
+        config, max_user_lamports: u64::MAX, max_market_lamports: u64::MAX, max_tvl_lamports: u64::MAX,
+        tvl_lamports: 2 * LAMPORTS_PER_SOL, bump: risk_limits_bump,
+    }), 0));
 
     let ctx = pt.start_with_context().await;
 
@@ -495,6 +522,7 @@ async fn protocol_duel_rejects_foreign_lynx_account() {
             treasury: treasury.pubkey(),
             rewards_vault: rewards_vault_pda().0,
             token_program: spl_token::id(),
+            risk_limits,
         }
         .to_account_metas(None),
         data: lynx_project::instruction::ResolveProtocolDuel {}.data(),

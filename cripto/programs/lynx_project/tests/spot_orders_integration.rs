@@ -11,6 +11,7 @@ use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData, ToAccou
 use lynx_project::constants::{GLOBAL_TRADE_FEE_BPS, PRICE_SCALE};
 use lynx_project::state::{ProtocolConfig, SpotOrder};
 use solana_program_test::{ProgramTest, ProgramTestContext};
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account,
     instruction::Instruction,
@@ -20,7 +21,6 @@ use solana_sdk::{
     pubkey::Pubkey,
     rent::Rent,
     signature::{Keypair, Signer},
-    system_program,
     transaction::Transaction,
 };
 use std::str::FromStr;
@@ -40,7 +40,7 @@ fn program_account(data: Vec<u8>) -> Account {
 }
 
 fn wallet(lamports: u64) -> Account {
-    Account { lamports, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }
+    Account { lamports, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }
 }
 
 fn spl_token_account(mint: Pubkey, owner: Pubkey, amount: u64) -> Account {
@@ -141,7 +141,7 @@ fn place_buy_ix(k: &Keys, owner: &Pubkey, id: u64, amount: u64, price: u128, exp
             order,
             escrow: buy_escrow_pda(&order).0,
             owner: *owner,
-            system_program: system_program::id(),
+            system_program: system_program::ID,
         }.to_account_metas(None),
         data: lynx_project::instruction::PlaceSpotOrderBuy { order_id: id, amount, price_scaled: price, expires_ts: expires }.data(),
     }
@@ -159,7 +159,7 @@ fn place_sell_ix(k: &Keys, owner: &Pubkey, user_lynx: Pubkey, id: u64, amount: u
             escrow: sell_escrow_pda(&order).0,
             owner: *owner,
             token_program: spl_token::id(),
-            system_program: system_program::id(),
+            system_program: system_program::ID,
         }.to_account_metas(None),
         data: lynx_project::instruction::PlaceSpotOrderSell { order_id: id, amount, price_scaled: price, expires_ts: expires }.data(),
     }
@@ -250,6 +250,29 @@ async fn a_fill_conserves_value_between_the_two_counterparties() {
 
     // Conservation: everything that left the buyer's escrow arrived somewhere.
     assert_eq!((seller_sol_after - seller_sol_before) + (treasury_after - treasury_before), notional);
+}
+
+/// A fill so small it is worth 0 lamports would hand the seller's LYNX over for
+/// nothing; the program must refuse it (LYNX-006).
+#[tokio::test]
+async fn a_fill_worth_zero_lamports_is_rejected() {
+    let mut f = setup(vec![]).await;
+    let amount = 100 * MICRO;
+    let b = crossing_book(&mut f, amount, PRICE_HALF).await;
+    let keys = f.keys;
+    // 1 micro-LYNX at 0.5 lamports each rounds down to 0 lamports.
+    let err = send(&mut f.ctx, match_ix(&keys, b.buy_order, b.sell_order, b.seller.pubkey(), b.buyer.pubkey(), b.buyer_lynx, keys.treasury, 1), &[])
+        .await
+        .expect_err("a zero-lamport fill must be rejected");
+    match err {
+        solana_program_test::BanksClientError::TransactionError(solana_sdk::transaction::TransactionError::InstructionError(
+            _,
+            solana_sdk::instruction::InstructionError::Custom(code),
+        )) => assert_eq!(code, u32::from(lynx_project::error::LynxError::InvalidAmount)),
+        other => panic!("expected InvalidAmount, got: {other:?}"),
+    }
+    let buyer_lynx = f.ctx.banks_client.get_account(b.buyer_lynx).await.unwrap().unwrap();
+    assert_eq!(token_amount(&buyer_lynx), 0, "no LYNX may move for 0 lamports");
 }
 
 /// A permissionless crank must not be able to send the seller's proceeds to an

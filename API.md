@@ -1,5 +1,7 @@
 # Lynx Market API Reference
 
+> **Histórico (2026-07-10).** Anterior a la migración a la cadena: muchas rutas ya no existen (saldo interno, registro con correo, compras y duelos fuera de la cadena). Rutas vigentes: `backend/src/server.ts`, `onchainRoutes.ts` y `adminRoutes.ts`.
+
 > Complete REST API documentation for the Lynx backend (Express.js).
 
 ---

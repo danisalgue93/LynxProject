@@ -136,4 +136,13 @@ pub enum LynxError {
     DuelNotExpired,
     #[msg("A market's result must be decided by the protocol multisig: its oracle has to be the multisig address")]
     OracleMustBeMultisig,
+    // --- Límites de exposición (RiskLimits) ---
+    #[msg("This would exceed the maximum a single wallet can have in one position or duel")]
+    UserLimitExceeded,
+    #[msg("This would exceed the maximum pool allowed for a single market")]
+    MarketLimitExceeded,
+    #[msg("This would exceed the maximum total value at stake in the protocol")]
+    TvlLimitExceeded,
+    #[msg("Risk limits must all be greater than zero")]
+    InvalidRiskLimits,
 }

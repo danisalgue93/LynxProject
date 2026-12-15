@@ -26,9 +26,12 @@ import { z } from 'zod';
 import {
   fetchMultisigInfo,
   fetchOpenResolutionProposals,
+  fetchRiskLimits,
+  getConfigAdminAddress,
   getTreasuryAddress,
   invalidateAdminChainCache,
   listIndexedMarkets,
+  listOpenRiskLimitProposals,
 } from './chain.js';
 import { forgetConsumedTotpCodes, verifyTotp } from './totp.js';
 
@@ -287,6 +290,50 @@ export function createAdminRouter(deps: AdminRouterDeps): Router {
         multisig,
         treasury,
         markets,
+      });
+    } catch (err) {
+      chainUnavailable(res, err);
+    }
+  });
+
+  // Límites de exposición vigentes, SOL en juego y propuestas abiertas para
+  // cambiarlos. Como el resto de «Administración», solo con la sección abierta;
+  // las firmas las hace cada administrador con su Phantom.
+  router.get('/admin/risk-limits', async (req, res) => {
+    const who = deps.sessionUser(req, res);
+    if (!who) return;
+    if (!currentUnlock(req, who)) {
+      res.status(403).json({ error: 'La administración está cerrada: vuelve a poner la contraseña y el código.', locked: true });
+      return;
+    }
+    if (req.query.fresh === '1') invalidateAdminChainCache();
+    try {
+      const [multisig, limits, configAdmin] = await Promise.all([
+        fetchMultisigInfo(),
+        fetchRiskLimits(),
+        getConfigAdminAddress(),
+      ]);
+      if (!who.wallet || !multisig.signers.includes(who.wallet)) {
+        res.status(403).json({ error: 'Esta wallet ya no es firmante de la firma múltiple.' });
+        return;
+      }
+      res.json({
+        me: who.wallet,
+        now: Math.floor(Date.now() / 1000),
+        multisig,
+        configAdmin,
+        limits,
+        proposals: listOpenRiskLimitProposals()
+          .sort((a, b) => a.createdTs - b.createdTs)
+          .map((p) => ({
+            pubkey: p.pubkey,
+            proposer: p.proposer,
+            limits: p.riskLimits,
+            approvals: p.approvals,
+            thresholdReachedTs: p.thresholdReachedTs,
+            createdTs: p.createdTs,
+            expiresTs: p.expiresTs,
+          })),
       });
     } catch (err) {
       chainUnavailable(res, err);

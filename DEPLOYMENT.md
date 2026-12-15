@@ -1,5 +1,7 @@
 # Lynx Market — Deployment Guide
 
+> **Aviso (2026-12-15):** parcialmente desactualizado. El servidor debe ejecutarse en UNA sola instancia (no escalar a 3), ya no usa `TREASURY_SECRET_KEY` ni `MANAGED_WALLET_SEED`, y necesita `secrets/keeper_keypair` y `secrets/admin.env` (ver `docker-compose.yml` y [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md)).
+
 > Complete production deployment instructions for Lynx Market on Solana.
 
 ---

@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lazy, Suspense, useEffect } from 'react';
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { lazy, Suspense } from 'react';
+import { Routes, Route, Navigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from './context/AuthContext';
 import { ToastContainer } from './components/layout/ToastContainer';
@@ -31,34 +31,7 @@ function PageLoader() {
 }
 
 export default function App() {
-  const { isAuthenticated, isLoading, verifyEmail } = useAuth();
-  const location = useLocation();
-
-  // Handle deep-link tokens from email verification / password reset emails.
-  // e.g. https://lynxmarket.io/?verify=TOKEN or /?reset=TOKEN
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const verifyToken = params.get('verify');
-    const resetToken = params.get('reset');
-
-    if (verifyToken) {
-      // Auto-verify and open auth modal on success
-      verifyEmail(verifyToken)
-        .then(() => {
-          // Clean URL and trigger redirect to dashboard via re-render
-          window.history.replaceState({}, '', '/');
-          window.dispatchEvent(new CustomEvent('open-auth-modal', { detail: { mode: 'login' } }));
-        })
-        .catch(() => {
-          window.history.replaceState({}, '', '/');
-          window.dispatchEvent(new CustomEvent('open-auth-modal', { detail: { mode: 'login' } }));
-        });
-    } else if (resetToken) {
-      // Pre-fill the reset token and open auth modal in reset mode
-      window.history.replaceState({}, '', '/');
-      window.dispatchEvent(new CustomEvent('open-auth-modal', { detail: { mode: 'reset', token: resetToken } }));
-    }
-  }, [location.search, verifyEmail]);
+  const { isAuthenticated, isLoading } = useAuth();
 
   if (isLoading) {
     return <PageLoader />;

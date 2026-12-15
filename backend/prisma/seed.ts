@@ -2,6 +2,10 @@ import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
+// Datos de ejemplo SOLO para desarrollo local (`npm run seed`). Ojo: estos
+// mercados existen solo en la base de datos, no en la cadena, así que no se
+// puede apostar en ellos. La propuesta de ejemplo de la DAO se quitó con las
+// tablas del motor interno (LYNX-003, fase 2): las propuestas viven en la cadena.
 async function main() {
   const now = Date.now();
   const cutoff = new Date(now + 1000 * 60 * 60 * 24);
@@ -62,23 +66,6 @@ async function main() {
     }
   });
   console.log(`[seed] market-1v1vp-final: ${await prisma.market.count({ where: { id: 'market-1v1vp-final' } }) > 0 ? 'updated' : 'created'}`);
-
-  await prisma.proposal.upsert({
-    where: { id: 'LDAO-1' },
-    update: { title: 'Use 20% of treasury fees for first liquidity campaign', description: 'Bootstrap the LYNX/SOL book after the first event closes and LYNX is minted.', votesYes: 0, votesNo: 0, category: 'PROTOCOL' },
-    create: {
-      id: 'LDAO-1',
-      title: 'Use 20% of treasury fees for first liquidity campaign',
-      description: 'Bootstrap the LYNX/SOL book after the first event closes and LYNX is minted.',
-      status: 'ACTIVE',
-      votesYes: 0,
-      votesNo: 0,
-      endTime: new Date(now + 1000 * 60 * 60 * 24 * 7),
-      category: 'PROTOCOL',
-      author: 'LYNX Core'
-    }
-  });
-  console.log(`[seed] LDAO-1: ${await prisma.proposal.count({ where: { id: 'LDAO-1' } }) > 0 ? 'updated' : 'created'}`);
 }
 
 main()

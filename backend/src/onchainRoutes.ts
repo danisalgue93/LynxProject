@@ -19,6 +19,7 @@ import {
   listIndexedDaoProposals,
   forceRefresh,
   getIndexerStatus,
+  fetchRiskLimits,
   type IndexedDuel,
 } from './chain.js';
 
@@ -46,6 +47,16 @@ function indexedMarketIsPastCutoff(market: { status: string; cutoffTs: number },
 
 onchainRouter.get('/api/onchain/status', (_req, res) => {
   res.json(getIndexerStatus());
+});
+
+// Límites de exposición vigentes (en lamports) y SOL en juego ahora mismo.
+// `data: null` mientras el administrador no los haya creado en la cadena.
+onchainRouter.get('/api/onchain/risk-limits', async (_req, res) => {
+  try {
+    res.json({ data: await fetchRiskLimits() });
+  } catch {
+    res.status(503).json({ error: 'No se pueden leer los límites de la cadena ahora mismo.' });
+  }
 });
 
 // `includeFinished=true` returns the raw index (used for lookups); the

@@ -16,15 +16,24 @@ use lynx_project::state::{
     PredictionOrderEscrowSol, PredictionOrderStatus, ProtocolConfig, UserPosition,
 };
 use solana_program_test::ProgramTest;
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account, instruction::Instruction, native_token::LAMPORTS_PER_SOL,
-    pubkey::Pubkey, rent::Rent, signature::{Keypair, Signer}, system_program,
+    pubkey::Pubkey, rent::Rent, signature::{Keypair, Signer},
     transaction::Transaction,
 };
 use std::str::FromStr;
 
 fn program_id() -> Pubkey {
     Pubkey::from_str("CiKuW8r71WnTLkGAKvFyYhtV2UhuJ4j8swDPDc8PEXvu").unwrap()
+}
+/// Límites de exposición sin tope (los casos de límites tienen su propia prueba).
+fn risk_limits_state(config: Pubkey) -> (Pubkey, lynx_project::state::RiskLimits) {
+    let (pda, bump) = Pubkey::find_program_address(&[b"risk_limits", config.as_ref()], &program_id());
+    (pda, lynx_project::state::RiskLimits {
+        config, max_user_lamports: u64::MAX, max_market_lamports: u64::MAX, max_tvl_lamports: u64::MAX,
+        tvl_lamports: 0, bump,
+    })
 }
 fn account_bytes<T: AccountSerialize>(s: &T) -> Vec<u8> {
     let mut d = Vec::new();
@@ -88,10 +97,12 @@ async fn keeper_fills_an_in_the_money_prediction_limit_order() {
     pt.add_account(order_pda, rent_account(account_bytes(&order), pid, 0));
     // The escrow marker holds the order's 1 SOL above its rent (the deposit).
     pt.add_account(escrow_pda, rent_account(account_bytes(&escrow), pid, order_amount));
+    let (rl_pda, rl) = risk_limits_state(config_pda);
+    pt.add_account(rl_pda, rent_account(account_bytes(&rl), pid, 0));
     let mut ctx = pt.start_with_context().await;
     // Fund the keeper so it can pay the position-init rent.
     ctx.set_account(&keeper.pubkey(), &Account {
-        lamports: 5 * LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0,
+        lamports: 5 * LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0,
     }.into());
 
     let ix = Instruction {
@@ -99,7 +110,7 @@ async fn keeper_fills_an_in_the_money_prediction_limit_order() {
         accounts: lynx_project::accounts::ExecutePredictionLimitOrderSol {
             config: config_pda, market: market_pda, vault: vault_pda, order: order_pda,
             escrow: escrow_pda, position: position_pda, payer: keeper.pubkey(),
-            system_program: system_program::id(),
+            system_program: system_program::ID, risk_limits: rl_pda,
         }.to_account_metas(None),
         data: lynx_project::instruction::ExecutePredictionLimitOrderSol {}.data(),
     };

@@ -1,5 +1,7 @@
 # Security Audit — 2026-07-18
 
+> **Histórico (2026-07-18).** Auditoría vigente: [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md).
+
 A from-scratch review of the money-handling surfaces: the Solana program
 (line-by-line, every instruction and every `#[derive(Accounts)]` struct), the
 admin panel's resolve flow, and the backend's auth / money / money-creation

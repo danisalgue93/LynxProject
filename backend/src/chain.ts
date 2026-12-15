@@ -36,6 +36,7 @@ import {
 import bs58 from 'bs58';
 import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
+import { sendOperatorAlert } from './email.js';
 
 /**
  * If an env var value starts with "/", treat it as a file path (Docker/K8s
@@ -196,6 +197,7 @@ const IX = {
   expireDuel: ixDisc('expire_duel'),
   initInitialSaleLynxAccount: ixDisc('init_initial_sale_lynx_account'),
   executeResolveMarketAdmin: ixDisc('execute_resolve_market_admin'),
+  executeSetRiskLimits: ixDisc('execute_set_risk_limits'),
 };
 
 export type OnChainOutcome = 'Unresolved' | 'Yes' | 'No' | 'Draw';
@@ -468,8 +470,9 @@ export function decodeDaoProposal(pubkey: PublicKey, data: Buffer): IndexedDaoPr
 
 const MULTISIG_DISC = Buffer.from([224, 116, 121, 186, 68, 161, 79, 236]);
 const GOVERNANCE_PROPOSAL_DISC = Buffer.from([53, 107, 240, 190, 43, 73, 65, 143]);
-// Índice de ResolveMarketAdmin en el enum GovernanceAction de state.rs.
+// Índices en el enum GovernanceAction de state.rs.
 const RESOLVE_MARKET_ADMIN_VARIANT = 5;
+const SET_RISK_LIMITS_VARIANT = 6;
 
 export type MultisigInfo = { address: string; signers: string[]; threshold: number; proposalSeq: string };
 
@@ -479,6 +482,8 @@ export type DecodedGovernanceProposal = {
   actionVariant: number;
   market: string | null; // solo en ResolveMarketAdmin
   result: OnChainOutcome | null; // solo en ResolveMarketAdmin
+  // solo en SetRiskLimits, en lamports
+  riskLimits: { maxUserLamports: string; maxMarketLamports: string; maxTvlLamports: string } | null;
   approvals: string[];
   thresholdReachedTs: number;
   executed: boolean;
@@ -506,6 +511,7 @@ export function decodeGovernanceProposal(pubkey: PublicKey, data: Buffer): Decod
   const actionVariant = r.u8();
   let market: string | null = null;
   let result: OnChainOutcome | null = null;
+  let riskLimits: DecodedGovernanceProposal['riskLimits'] = null;
   // Borsh guarda el enum compacto: 1 byte de variante + SOLO los campos de esa
   // variante, así que todo lo que viene detrás se desplaza según la variante.
   switch (actionVariant) {
@@ -514,6 +520,13 @@ export function decodeGovernanceProposal(pubkey: PublicKey, data: Buffer): Decod
     case RESOLVE_MARKET_ADMIN_VARIANT:
       market = r.pubkey().toBase58();
       result = outcomeName(r.u8());
+      break;
+    case SET_RISK_LIMITS_VARIANT:
+      riskLimits = {
+        maxUserLamports: r.u64().toString(),
+        maxMarketLamports: r.u64().toString(),
+        maxTvlLamports: r.u64().toString(),
+      };
       break;
     default:
       throw new Error(`GovernanceAction desconocida (${actionVariant})`);
@@ -527,7 +540,7 @@ export function decodeGovernanceProposal(pubkey: PublicKey, data: Buffer): Decod
   const createdTs = Number(r.i64());
   const expiresTs = Number(r.i64());
   return {
-    pubkey: pubkey.toBase58(), proposer, actionVariant, market, result,
+    pubkey: pubkey.toBase58(), proposer, actionVariant, market, result, riskLimits,
     approvals: approvals.slice(0, approvalCount), thresholdReachedTs, executed, cancelled, createdTs, expiresTs,
   };
 }
@@ -867,20 +880,59 @@ function pda(seeds: (Buffer | Uint8Array)[], programId: PublicKey) {
   return PublicKey.findProgramAddressSync(seeds, programId)[0];
 }
 
-let cachedConfigInfo: { lynxMint: PublicKey; treasury: PublicKey; cachedAt: number } | null = null;
+let cachedConfigInfo: { admin: PublicKey; lynxMint: PublicKey; treasury: PublicKey; cachedAt: number } | null = null;
 const CONFIG_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-async function getConfigInfo(conn: Connection): Promise<{ lynxMint: PublicKey; treasury: PublicKey }> {
+// Cuenta de límites de exposición (RiskLimits). Va al final de cada
+// instrucción que mete o saca SOL del juego (apuestas, duelos, resoluciones).
+function riskLimitsPk(): PublicKey {
+  const configPk = pda([Buffer.from('config')], PROGRAM_ID!);
+  return pda([Buffer.from('risk_limits'), configPk.toBuffer()], PROGRAM_ID!);
+}
+
+async function getConfigInfo(conn: Connection): Promise<{ admin: PublicKey; lynxMint: PublicKey; treasury: PublicKey }> {
   if (cachedConfigInfo && (Date.now() - cachedConfigInfo.cachedAt < CONFIG_CACHE_TTL_MS)) return cachedConfigInfo;
   if (!PROGRAM_ID) throw new Error('PROGRAM_ID not configured');
   const configPk = pda([Buffer.from('config')], PROGRAM_ID);
   const info = await withRpcTimeout(conn.getAccountInfo(configPk), 'getConfigInfo:getAccountInfo:config', 15000);
   if (!info) throw new Error('ProtocolConfig account not found on-chain');
   let offset = 8;
-  offset += 32; // admin
+  const admin = new PublicKey(info.data.subarray(offset, offset + 32)); offset += 32;
   const treasury = new PublicKey(info.data.subarray(offset, offset + 32)); offset += 32;
   const lynxMint = new PublicKey(info.data.subarray(offset, offset + 32));
-  cachedConfigInfo = { lynxMint, treasury, cachedAt: Date.now() };
+  cachedConfigInfo = { admin, lynxMint, treasury, cachedAt: Date.now() };
   return cachedConfigInfo;
+}
+
+// Estadísticas de la DAO leídas de la cadena (antes salían del saldo interno
+// del servidor): LYNX total en staking (ProtocolConfig.total_staked), cuántas
+// wallets tienen LYNX en staking y cuántas propuestas siguen abiertas.
+export type StakingStats = { activeVoters: number; totalLynxStaked: number; activeDiscussions: number };
+const STAKE_POSITION_DISC = createHash('sha256').update('account:StakePosition').digest().subarray(0, 8);
+// ProtocolConfig: 8 disc + admin, treasury, lynx_mint, stake_vault, rewards_vault
+// (5 × 32) + total_lynx_supply + total_lynx_burned (2 × 8) → total_staked.
+const CONFIG_TOTAL_STAKED_OFFSET = 8 + 32 * 5 + 8 * 2;
+// StakePosition: 8 disc + owner (32) → amount.
+const STAKE_AMOUNT_OFFSET = 8 + 32;
+let stakingStatsCache: { at: number; value: StakingStats } | null = null;
+
+export async function fetchStakingStats(): Promise<StakingStats> {
+  if (stakingStatsCache && Date.now() - stakingStatsCache.at < 60_000) return stakingStatsCache.value;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const activeDiscussions = [...daoProposalsByPubkey.values()]
+    .filter((p) => p.status === 'Active' && p.endTs > nowSec).length;
+  if (!PROGRAM_ID) return { activeVoters: 0, totalLynxStaked: 0, activeDiscussions };
+  const conn = getConnection();
+  const configPk = pda([Buffer.from('config')], PROGRAM_ID);
+  const config = await withRpcTimeout(conn.getAccountInfo(configPk), 'stakingStats:config');
+  const totalStaked = config ? config.data.readBigUInt64LE(CONFIG_TOTAL_STAKED_OFFSET) : 0n;
+  const stakes = await withRpcTimeout(conn.getProgramAccounts(PROGRAM_ID, {
+    filters: [{ memcmp: { offset: 0, bytes: bs58.encode(STAKE_POSITION_DISC) } }],
+    dataSlice: { offset: STAKE_AMOUNT_OFFSET, length: 8 },
+  }), 'stakingStats:stakePositions');
+  const activeVoters = stakes.filter((a) => a.account.data.length === 8 && a.account.data.readBigUInt64LE(0) > 0n).length;
+  const value = { activeVoters, totalLynxStaked: Number(totalStaked) / 1_000_000, activeDiscussions };
+  stakingStatsCache = { at: Date.now(), value };
+  return value;
 }
 
 // --- Lecturas para «Administración» y ejecución automática ---
@@ -915,9 +967,60 @@ export async function fetchOpenResolutionProposals(): Promise<DecodedGovernanceP
   );
 }
 
-/** Tras una firma desde la web: que la siguiente lectura no use la firma múltiple en caché. */
+// Límites de exposición (RiskLimits) en lamports, leídos de la cadena con una
+// caché corta: la web los enseña y los administradores proponen cambiarlos.
+export type RiskLimitsInfo = {
+  address: string;
+  maxUserLamports: string;
+  maxMarketLamports: string;
+  maxTvlLamports: string;
+  tvlLamports: string;
+};
+const RISK_LIMITS_DISC = createHash('sha256').update('account:RiskLimits').digest().subarray(0, 8);
+let riskLimitsCache: { at: number; value: RiskLimitsInfo | null } | null = null;
+
+export function decodeRiskLimits(address: string, data: Buffer): RiskLimitsInfo {
+  if (!data.subarray(0, 8).equals(RISK_LIMITS_DISC)) throw new Error('not a RiskLimits account');
+  const r = new Reader(data);
+  r.pubkey(); // config
+  return {
+    address,
+    maxUserLamports: r.u64().toString(),
+    maxMarketLamports: r.u64().toString(),
+    maxTvlLamports: r.u64().toString(),
+    tvlLamports: r.u64().toString(),
+  };
+}
+
+/** null mientras el administrador no haya creado los límites (init_risk_limits). */
+export async function fetchRiskLimits(): Promise<RiskLimitsInfo | null> {
+  if (!PROGRAM_ID) return null;
+  if (riskLimitsCache && Date.now() - riskLimitsCache.at < 30_000) return riskLimitsCache.value;
+  const address = riskLimitsPk();
+  const info = await withRpcTimeout(getConnection().getAccountInfo(address), 'riskLimits:getAccountInfo');
+  const value = info ? decodeRiskLimits(address.toBase58(), info.data) : null;
+  riskLimitsCache = { at: Date.now(), value };
+  return value;
+}
+
+/** Tras una firma desde la web: que la siguiente lectura no use la caché. */
 export function invalidateAdminChainCache() {
   multisigCache = null;
+  riskLimitsCache = null;
+  cachedConfigInfo = null;
+}
+
+/** config.admin: la única wallet que puede crear los límites la primera vez. */
+export async function getConfigAdminAddress(): Promise<string> {
+  return (await getConfigInfo(getConnection())).admin.toBase58();
+}
+
+/** Propuestas abiertas de cambio de límites (SetRiskLimits). */
+export function listOpenRiskLimitProposals(): DecodedGovernanceProposal[] {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return [...governanceProposalsByPubkey.values()].filter(
+    (p) => p.actionVariant === SET_RISK_LIMITS_VARIANT && !p.executed && !p.cancelled && nowSec < p.expiresTs
+  );
 }
 
 export async function getTreasuryAddress(): Promise<string> {
@@ -969,6 +1072,8 @@ async function executeApprovedResolutions(keeper: Keypair, conn: Connection) {
           { pubkey: pda([Buffer.from('vault'), marketPk.toBuffer()], PROGRAM_ID), isSigner: false, isWritable: true },
           { pubkey: pda([Buffer.from('rewards_vault')], PROGRAM_ID), isSigner: false, isWritable: true },
           { pubkey: treasury, isSigner: false, isWritable: true },
+          // Límites de exposición (RiskLimits): va al final, como en lib.rs.
+          { pubkey: riskLimitsPk(), isSigner: false, isWritable: true },
         ],
         data: IX.executeResolveMarketAdmin,
       });
@@ -992,6 +1097,56 @@ async function executeApprovedResolutions(keeper: Keypair, conn: Connection) {
   }
 }
 
+// Cambios de límites (SetRiskLimits) con las dos firmas: pasada la hora de
+// espera del gobierno (GOVERNANCE_EXECUTION_DELAY_SECONDS en constants.rs) se
+// aplican solos. execute_set_risk_limits no pide firma: lo decidieron las dos
+// wallets; el automatismo solo paga el gas.
+const GOVERNANCE_EXECUTION_DELAY_SECONDS = 3_600;
+
+async function executeApprovedRiskLimits(keeper: Keypair, conn: Connection) {
+  if (!PROGRAM_ID) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const candidates = listOpenRiskLimitProposals().filter(
+    (p) => p.thresholdReachedTs > 0 && nowSec >= p.thresholdReachedTs + GOVERNANCE_EXECUTION_DELAY_SECONDS
+  );
+  if (candidates.length === 0) return;
+  let threshold: number;
+  try {
+    threshold = (await fetchMultisigInfo()).threshold;
+  } catch {
+    return;
+  }
+  const configPk = pda([Buffer.from('config')], PROGRAM_ID);
+  const multisigPk = pda([Buffer.from('multisig'), configPk.toBuffer()], PROGRAM_ID);
+  for (const p of candidates) {
+    if (p.approvals.length < threshold) continue;
+    if (!keeperMayTry(`risk-limits:${p.pubkey}`)) continue;
+    try {
+      const ix = new TransactionInstruction({
+        programId: PROGRAM_ID,
+        // El orden DEBE coincidir con ExecuteSetRiskLimits en lib.rs.
+        keys: [
+          { pubkey: configPk, isSigner: false, isWritable: false },
+          { pubkey: multisigPk, isSigner: false, isWritable: false },
+          { pubkey: new PublicKey(p.pubkey), isSigner: false, isWritable: true },
+          { pubkey: riskLimitsPk(), isSigner: false, isWritable: true },
+        ],
+        data: IX.executeSetRiskLimits,
+      });
+      const tx = new Transaction().add(ix);
+      tx.feePayer = keeper.publicKey;
+      const signature = await keeperSend(conn, tx, keeper);
+      p.executed = true;
+      riskLimitsCache = null;
+      chainLog.info('keeper applied new exposure limits', { proposal: p.pubkey, limits: p.riskLimits, signature });
+      keeperSucceeded(`risk-limits:${p.pubkey}`);
+    } catch (err: any) {
+      keeperFailed(`risk-limits:${p.pubkey}`);
+      chainLog.warn('keeper failed to apply exposure limits', { proposal: p.pubkey, error: err?.message });
+    }
+  }
+}
+
 // Re-entrancy guard. The keeper interval fires every KEEPER_INTERVAL_MS, but a
 // single run walks every open order / duel / proposal doing SEQUENTIAL
 // sendAndConfirmTransaction calls, which routinely take longer than the
@@ -1006,8 +1161,12 @@ let keeperRunning = false;
 // defecto), se avisa en el registro (y en /api/onchain/status) para recargarlo.
 const KEEPER_BALANCE_CHECK_MS = 10 * 60_000;
 const KEEPER_LOW_BALANCE_LAMPORTS = Math.round(Number(process.env.KEEPER_LOW_BALANCE_SOL || 0.5) * 1e9);
+// Como mucho un correo cada 6 horas mientras siga bajo, para no inundar a los
+// responsables; vuelve a avisar enseguida si se recarga y vuelve a bajar.
+const KEEPER_LOW_BALANCE_EMAIL_EVERY_MS = 6 * 60 * 60_000;
 let keeperBalanceLamports: number | null = null;
 let keeperBalanceCheckedAt = 0;
+let keeperLowBalanceEmailedAt = 0;
 
 async function checkKeeperBalance(keeper: Keypair) {
   if (Date.now() - keeperBalanceCheckedAt < KEEPER_BALANCE_CHECK_MS) return;
@@ -1015,9 +1174,19 @@ async function checkKeeperBalance(keeper: Keypair) {
   try {
     keeperBalanceLamports = await withRpcTimeout(getConnection().getBalance(keeper.publicKey), 'keeper:getBalance');
     if (keeperBalanceLamports < KEEPER_LOW_BALANCE_LAMPORTS) {
-      chainLog.error('keeper balance low — top it up or payouts will stop', {
-        keeper: keeper.publicKey.toBase58(), balanceSol: keeperBalanceLamports / 1e9,
-      });
+      const keeperAddress = keeper.publicKey.toBase58();
+      const balanceSol = keeperBalanceLamports / 1e9;
+      chainLog.error('keeper balance low — top it up or payouts will stop', { keeper: keeperAddress, balanceSol });
+      if (Date.now() - keeperLowBalanceEmailedAt >= KEEPER_LOW_BALANCE_EMAIL_EVERY_MS) {
+        keeperLowBalanceEmailedAt = Date.now();
+        void sendOperatorAlert('El automatismo de pagos se está quedando sin SOL', [
+          `Le quedan ${balanceSol.toFixed(4)} SOL (aviso por debajo de ${KEEPER_LOW_BALANCE_LAMPORTS / 1e9} SOL).`,
+          'Paga las comisiones de red de los premios, los duelos y las resoluciones. Si se queda sin SOL, los pagos automáticos se detienen (los usuarios aún pueden cobrar a mano).',
+          `Recárgalo desde la tesorería enviando SOL a esta dirección: ${keeperAddress}`,
+        ]);
+      }
+    } else {
+      keeperLowBalanceEmailedAt = 0;
     }
   } catch { /* se vuelve a mirar en la siguiente comprobación */ }
 }
@@ -1087,6 +1256,8 @@ async function runKeeperCycle(keeper: Keypair) {
             { pubkey: position, isSigner: false, isWritable: true },
             { pubkey: keeper.publicKey, isSigner: true, isWritable: true },
             { pubkey: SYSTEM_PROGRAM, isSigner: false, isWritable: false },
+            // Límites de exposición (RiskLimits): va al final, como en lib.rs.
+            { pubkey: riskLimitsPk(), isSigner: false, isWritable: true },
           ],
           data: IX.executePredictionLimitOrderSol,
         });
@@ -1145,6 +1316,7 @@ async function runKeeperCycle(keeper: Keypair) {
   // Propuestas de resultado con las dos firmas: se resuelven ya, y los premios
   // se pagan más abajo en esta misma vuelta.
   await executeApprovedResolutions(keeper, conn);
+  await executeApprovedRiskLimits(keeper, conn);
   // Tras cerrar mercados: los duelos que nadie aceptó ya no se pueden aceptar,
   // así que se devuelven a su creador.
   await expireDeadDuels(keeper, conn);
@@ -1219,6 +1391,8 @@ async function advanceReadyMarkets(keeper: Keypair, conn: Connection) {
             { pubkey: pda([Buffer.from('vault'), marketPk.toBuffer()], PROGRAM_ID), isSigner: false, isWritable: true },
             { pubkey: pda([Buffer.from('rewards_vault')], PROGRAM_ID), isSigner: false, isWritable: true },
             { pubkey: treasury, isSigner: false, isWritable: true },
+            // Límites de exposición (RiskLimits): va al final, como en lib.rs.
+            { pubkey: riskLimitsPk(), isSigner: false, isWritable: true },
           ],
           data: IX.finalizeResolution,
         });
@@ -1280,21 +1454,32 @@ async function settleReadyDuels(keeper: Keypair, conn: Connection) {
             { pubkey: treasury, isSigner: false, isWritable: true },
             // El fee del duelo 1v1 (10%) reparte 5% a stakers via el rewards vault.
             { pubkey: pda([Buffer.from('rewards_vault')], PROGRAM_ID!), isSigner: false, isWritable: true },
+            // Límites de exposición (RiskLimits): va al final, como en lib.rs.
+            { pubkey: riskLimitsPk(), isSigner: false, isWritable: true },
           ],
           data: IX.resolveDuelSol,
         }));
       } else {
         // OneVOneVProtocol es TERCIARIO: creador vs rival vs protocolo. Gana el
-        // usuario cuya posicion coincide con el resultado; si no coincide ninguna,
-        // gana el protocolo y el programa ignora estas cuentas de destino (pero
-        // deben pasarse igualmente). El LYNX se acuna en la ATA del ganador.
+        // usuario cuya posicion coincide con el resultado (creador O rival) y
+        // recibe el SOL y el LYNX en su propia cuenta, que el programa comprueba.
+        // Si no coincide ninguna, gana el protocolo: nadie recibe nada y el
+        // programa no usa estas cuentas, pero hay que pasarlas; se pasa la del
+        // creador y, como cuenta de LYNX, la de la venta inicial (ya existe, así
+        // que el automatismo no gasta en crear una cuenta que no se va a usar).
         const pCreatorWins = market.result === d.creatorOutcome;
-        const winner = pCreatorWins ? new PublicKey(d.creator) : new PublicKey(d.rival);
+        const pRivalWins = market.result === d.rivalOutcome;
+        const winner = pRivalWins && !pCreatorWins ? new PublicKey(d.rival) : new PublicKey(d.creator);
         const creator = winner;
-        const recipientLynxAccount = await getAssociatedTokenAddress(lynxMint, winner);
-        const ataInfo = await withRpcTimeout(conn.getAccountInfo(recipientLynxAccount), 'settleDuel:getAccountInfo:ata', 15000);
-        if (!ataInfo) {
-          instructions.push(createAssociatedTokenAccountInstruction(keeper.publicKey, recipientLynxAccount, creator, lynxMint));
+        let recipientLynxAccount: PublicKey;
+        if (pCreatorWins || pRivalWins) {
+          recipientLynxAccount = await getAssociatedTokenAddress(lynxMint, winner);
+          const ataInfo = await withRpcTimeout(conn.getAccountInfo(recipientLynxAccount), 'settleDuel:getAccountInfo:ata', 15000);
+          if (!ataInfo) {
+            instructions.push(createAssociatedTokenAccountInstruction(keeper.publicKey, recipientLynxAccount, winner, lynxMint));
+          }
+        } else {
+          recipientLynxAccount = pda([Buffer.from('initial_sale_lynx')], PROGRAM_ID);
         }
         instructions.push(new TransactionInstruction({
           programId: PROGRAM_ID,
@@ -1311,6 +1496,8 @@ async function settleReadyDuels(keeper: Keypair, conn: Connection) {
             // through the rewards vault, so the instruction now needs this account.
             { pubkey: pda([Buffer.from('rewards_vault')], PROGRAM_ID!), isSigner: false, isWritable: true },
             { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+            // Límites de exposición (RiskLimits): va al final, como en lib.rs.
+            { pubkey: riskLimitsPk(), isSigner: false, isWritable: true },
           ],
           data: IX.resolveProtocolDuel,
         }));
@@ -1358,6 +1545,8 @@ async function expireDeadDuels(keeper: Keypair, conn: Connection) {
           { pubkey: new PublicKey(d.parentMarket), isSigner: false, isWritable: false },
           { pubkey: pda([Buffer.from('duel_vault'), duelPk.toBuffer()], PROGRAM_ID), isSigner: false, isWritable: true },
           { pubkey: new PublicKey(d.creator), isSigner: false, isWritable: true },
+          // Límites de exposición (RiskLimits): va al final, como en lib.rs.
+          { pubkey: riskLimitsPk(), isSigner: false, isWritable: true },
         ],
         data: IX.expireDuel,
       });

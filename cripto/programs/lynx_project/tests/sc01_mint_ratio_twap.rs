@@ -22,6 +22,7 @@ use lynx_project::state::{
     CirculatingSupplyTwap, Currency, Market, MarketStatus, Outcome, ProtocolConfig,
 };
 use solana_program_test::{ProgramTest, ProgramTestContext};
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account,
     clock::Clock,
@@ -29,7 +30,6 @@ use solana_sdk::{
     pubkey::Pubkey,
     rent::Rent,
     signature::{Keypair, Signer},
-    system_program,
     transaction::Transaction,
 };
 use std::str::FromStr;
@@ -258,7 +258,7 @@ async fn snapshot_crank_enforces_its_interval() {
             config: config_key,
             supply_twap: twap_key,
             payer: ctx.payer.pubkey(),
-            system_program: system_program::id(),
+            system_program: system_program::ID,
         }
         .to_account_metas(None),
         data: lynx_project::instruction::InitSupplyTwap {}.data(),

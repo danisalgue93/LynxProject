@@ -29,14 +29,12 @@ import { API_BASE_URL, getAccessToken } from '../lib/api';
 import { io, type Socket } from 'socket.io-client';
 import { useTranslation } from 'react-i18next';
 import { useWallet } from '@solana/wallet-adapter-react';
-import { getManagedWalletAddress, useManagedAuthSession } from '../lib/auth';
 import { useToast } from '../context/ToastContext';
 
 export function Dashboard() {
   const { t } = useTranslation();
   const { logout, isAdmin, isAuthenticated, user } = useAuth();
   const { publicKey } = useWallet();
-  const managedSession = useManagedAuthSession();
   const { addToast } = useToast();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('markets');
@@ -45,7 +43,7 @@ export function Dashboard() {
   const [isCreateDuelOpen, setIsCreateDuelOpen] = useState(false);
   const [isCreateMarketOpen, setIsCreateMarketOpen] = useState(false);
   const { createDuel, createMarket } = useProgram();
-  const activeWallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession);
+  const activeWallet = publicKey?.toBase58();
   const socketRef = useRef<Socket | null>(null);
   const governanceReadOnly = !isAuthenticated || !activeWallet;
   // «Administración»: solo para las wallets firmantes de la firma múltiple.

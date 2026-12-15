@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { Bell, ChevronDown, Globe, LogOut, Menu, User, Wallet, X } from "lucide-react";
+import { Bell, ChevronDown, Globe, LogOut, Menu, Wallet, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { useWallet } from "@solana/wallet-adapter-react";
@@ -30,8 +30,6 @@ export function Header({ onMenuToggle, isSidebarOpen, onLogout, showAuthButtons 
   const [showNotifications, setShowNotifications] = useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "signup" | "change" | "reset" | "verify">("login");
-  const [authPrefilledToken, setAuthPrefilledToken] = useState<string>("");
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const langMenuRef = useRef<HTMLDivElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
@@ -50,23 +48,13 @@ export function Header({ onMenuToggle, isSidebarOpen, onLogout, showAuthButtons 
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const accountWallet = user?.walletAddress || user?.managedWalletAddress || "";
-  const isWalletAccount = user?.authMethod === "wallet";
+  const accountWallet = user?.walletAddress || "";
   const unreadCount = notifications.filter((notification) => !notification.read).length;
 
   useEffect(() => {
-    const handleOpenAuth = (event: Event) => {
-      const detail = (event as CustomEvent<{ mode?: string; token?: string }>).detail;
-      const mode = detail?.mode;
-      const token = detail?.token || "";
-      if (mode === "signup") setAuthMode("signup");
-      else if (mode === "reset") { setAuthMode("reset"); setAuthPrefilledToken(token); }
-      else if (mode === "verify") { setAuthMode("verify"); setAuthPrefilledToken(token); }
-      else setAuthMode("login");
-      setIsAuthModalOpen(true);
-    };
-    window.addEventListener("open-auth-modal", handleOpenAuth as EventListener);
-    return () => window.removeEventListener("open-auth-modal", handleOpenAuth as EventListener);
+    const handleOpenAuth = () => setIsAuthModalOpen(true);
+    window.addEventListener("open-auth-modal", handleOpenAuth);
+    return () => window.removeEventListener("open-auth-modal", handleOpenAuth);
   }, []);
 
   useEffect(() => {
@@ -105,10 +93,7 @@ export function Header({ onMenuToggle, isSidebarOpen, onLogout, showAuthButtons 
     };
   }, [accountWallet]);
 
-  const openAuth = (mode: "login" | "signup" = "login") => {
-    setAuthMode(mode);
-    setIsAuthModalOpen(true);
-  };
+  const openAuth = () => setIsAuthModalOpen(true);
 
   const handleLogout = async () => {
     await disconnect().catch(() => undefined);
@@ -116,12 +101,6 @@ export function Header({ onMenuToggle, isSidebarOpen, onLogout, showAuthButtons 
     setShowAccountMenu(false);
     onLogout?.();
     navigate("/");
-  };
-
-  const openChangePassword = () => {
-    setAuthMode("change");
-    setIsAuthModalOpen(true);
-    setShowAccountMenu(false);
   };
 
   return (
@@ -213,8 +192,8 @@ export function Header({ onMenuToggle, isSidebarOpen, onLogout, showAuthButtons 
                 onClick={() => setShowAccountMenu((value) => !value)}
                 className="flex items-center gap-2 bg-[#111827] text-[#E5E7EB] text-xs font-semibold px-3 py-2 rounded uppercase hover:bg-[#1F2937] transition-all"
               >
-                {isWalletAccount ? <Wallet className="w-4 h-4" /> : <User className="w-4 h-4" />}
-                <span>{isWalletAccount ? compactAddress(user.walletAddress) : user.email}</span>
+                <Wallet className="w-4 h-4" />
+                <span>{compactAddress(user.walletAddress)}</span>
                 <ChevronDown className="w-3 h-3 text-[#71717A]" />
               </button>
 
@@ -222,27 +201,12 @@ export function Header({ onMenuToggle, isSidebarOpen, onLogout, showAuthButtons 
                 <div className="absolute right-0 top-full mt-2 w-80 rounded-xl border border-[#27272A] bg-[#0D0D0E] shadow-2xl p-4 text-sm text-[#E5E7EB] z-50">
                   <div className="mb-3">
                     <div className="text-[10px] uppercase tracking-[0.24em] text-[#71717A]">
-                      {isWalletAccount ? t("auth.walletAccount", "Wallet account") : t("auth.emailAccount", "Email account")}
+                      {t("auth.walletAccount", "Wallet account")}
                     </div>
                     <div className="mt-2 font-mono break-all text-xs text-white">
-                      {isWalletAccount ? user.walletAddress : user.email}
+                      {user.walletAddress}
                     </div>
-                    {!isWalletAccount && user.managedWalletAddress && (
-                      <div className="mt-2 text-[10px] text-[#71717A] break-all">
-                        {t("auth.internalWallet", "Internal wallet")}: {compactAddress(user.managedWalletAddress)}
-                      </div>
-                    )}
                   </div>
-
-                  {!isWalletAccount && (
-                    <button
-                      type="button"
-                      onClick={openChangePassword}
-                      className="mt-3 w-full rounded bg-[#18181B] border border-[#27272A] px-3 py-2 text-[11px] font-semibold uppercase tracking-widest text-[#00FFD1] hover:bg-[#27272A] transition"
-                    >
-                      {t("auth.changePassword", "Change password")}
-                    </button>
-                  )}
 
                   <button
                     type="button"
@@ -258,7 +222,7 @@ export function Header({ onMenuToggle, isSidebarOpen, onLogout, showAuthButtons 
           ) : showAuthButtons ? (
             <button
               type="button"
-              onClick={() => openAuth("login")}
+              onClick={openAuth}
               className="bg-[#00FFD1] text-black text-xs font-bold px-4 py-2 rounded uppercase hover:bg-[#00E5BC] transition-all shadow-[0_0_10px_rgba(0,255,209,0.3)]"
             >
               {t("auth.signIn", "Sign in")}
@@ -269,9 +233,7 @@ export function Header({ onMenuToggle, isSidebarOpen, onLogout, showAuthButtons 
 
       <AuthModal
         isOpen={isAuthModalOpen}
-        onClose={() => { setIsAuthModalOpen(false); setAuthPrefilledToken(""); }}
-        defaultMode={authMode}
-        prefilledToken={authPrefilledToken}
+        onClose={() => setIsAuthModalOpen(false)}
         onLoginSuccess={() => navigate("/dashboard")}
       />
     </>

@@ -11,7 +11,6 @@ export type OrderStatus = 'OPEN' | 'PARTIAL_FILLED' | 'FILLED' | 'CANCELLED';
 // Cancelled) y con el enum del frontend. Antes incluía 'ACCEPTED' y 'EXPIRED',
 // que nunca se asignaban ni existen on-chain (dead states, informe BAJA-2).
 export type DuelStatus = 'OPEN' | 'ACTIVE' | 'RESOLVED' | 'CANCELLED';
-export type ProposalStatus = 'ACTIVE' | 'PASSED' | 'REJECTED' | 'CANCELLED' | 'PENDING';
 
 export interface Market {
   id: string;
@@ -62,21 +61,6 @@ export interface UserPosition {
   lynxBoostSolEquivalent?: number;
 }
 
-export interface WalletState {
-  wallet: string;
-  solBalance: number;
-  lynxBalance: number;
-  stakedLynx: number;
-  rewardsSol: number;
-  rewardsLynx: number;
-  totalVolume: number;
-  wins: number;
-  losses: number;
-  approvedAt?: number;
-  approvalNonce?: string;
-  connectedWallets?: string[];
-}
-
 export interface Order {
   id: string;
   marketId?: string;
@@ -93,21 +77,6 @@ export interface Order {
   lockedCurrency?: Currency;
   lockedAmount?: number;
   spentAmount?: number;
-}
-
-export interface Trade {
-  id: string;
-  marketId?: string;
-  pair: string;
-  maker?: string;
-  taker: string;
-  side: OrderSide;
-  position?: Position;
-  amount: number;
-  price: number;
-  feeAmount: number;
-  currency: Currency;
-  createdAt: number;
 }
 
 export interface Duel {
@@ -131,25 +100,6 @@ export interface Duel {
   winner?: string;
 }
 
-export interface Proposal {
-  id: string;
-  title: string;
-  description: string;
-  status: ProposalStatus;
-  votesYes: number;
-  votesNo: number;
-  endTime: string;
-  category: 'protocol' | 'markets' | 'fees' | 'community';
-  author: string;
-  voters?: Record<string, 'yes' | 'no'>;
-  // Wallet -> stakedLynx captured once, at proposal-creation time. castVote()
-  // uses this (not the live balance) as vote weight so staking right before a
-  // vote and unstaking right after grants no weight. Proposals created before
-  // this field existed leave it undefined; castVote() falls back to the live
-  // balance for those so already-open proposals don't become unvotable.
-  stakeSnapshot?: Record<string, number>;
-}
-
 export interface Notification {
   id: string;
   type: 'tournament_entry' | 'tournament_ended' | 'claimable' | 'system_info' | 'trade' | 'market_resolved';
@@ -159,24 +109,3 @@ export interface Notification {
   read: boolean;
 }
 
-export interface LedgerEntry {
-  id: string;
-  wallet: string;
-  type: 'DEPOSIT' | 'WITHDRAWAL' | 'APPROVE' | 'TRADE' | 'SETTLEMENT' | 'FEE' | 'EMISSION' | 'BURN' | 'REFUND';
-  currency?: Currency;
-  amount?: number;
-  provider?: 'CARD' | 'EXTERNAL_WALLET' | 'INTERNAL';
-  status: 'PENDING' | 'COMPLETED' | 'REJECTED';
-  reference?: string;
-  metadata?: Record<string, unknown>;
-  createdAt: number;
-}
-
-export interface Candle {
-  time: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}

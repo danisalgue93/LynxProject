@@ -10,7 +10,6 @@ import { useWallet } from '@solana/wallet-adapter-react';
 import { useBlockchainTransaction } from '@/src/hooks/useBlockchainTransaction';
 import { getTxExplorerUrl } from '@/src/lib/explorer';
 import { useToast } from '@/src/context/ToastContext';
-import { useAuth } from '@/src/context/AuthContext';
 
 async function openSignedMoonPay(walletAddress?: string) {
   const params = new URLSearchParams({ currencyCode: 'sol' });
@@ -29,14 +28,9 @@ export function PortfolioView() {
   const { t } = useTranslation();
   const { publicKey } = useWallet();
   const walletAddress = publicKey?.toBase58();
-  const { fetchMarkets, fetchPortfolio, claimRewards, stakeLynx, unstakeLynx, depositSol, withdrawSol, fetchStakeInfo, fetchLynxBalance, error } = useProgram();
+  const { fetchMarkets, fetchPortfolio, claimRewards, stakeLynx, unstakeLynx, fetchStakeInfo, fetchLynxBalance, error } = useProgram();
   const { executeTransaction } = useBlockchainTransaction();
   const { addToast } = useToast();
-  const { user } = useAuth();
-  const connectionLabel = user?.authMethod === 'email'
-    ? t('portfolio.connectedViaEmail', 'Connected via email')
-    : null;
-  const isManagedAccount = user?.authMethod === 'email';
 
   const getPortfolioErrorMessage = (err: unknown, fallback: string) => {
     const message = getErrorMessage(err) || fallback;
@@ -46,9 +40,6 @@ export function PortfolioView() {
     }
     if (message.includes('Insufficient LYNX balance')) {
       return t('portfolio.insufficientLynxBalance', 'Not enough LYNX to complete this transaction.');
-    }
-    if (message.includes('Withdrawal exceeds')) {
-      return t('portfolio.withdrawAmountTooHigh', 'Withdrawal exceeds your available SOL balance.');
     }
     if (message.includes('Order locked amount exceeded')) {
       return t('portfolio.orderLockExceeded', 'Order locked amount exceeded.');
@@ -64,8 +55,6 @@ export function PortfolioView() {
   const [stakeError, setStakeError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'wallet' | 'portfolio' | 'staking'>('wallet');
   const [moonPayError, setMoonPayError] = useState<string | null>(null);
-  const [solLedgerAmount, setSolLedgerAmount] = useState('');
-  const [isLedgerPending, setIsLedgerPending] = useState(false);
   // On-chain staking state (phase 5). The staked amount and the LYNX available
   // to stake are read from the chain, not the off-chain portfolio.
   const [stakedLynxOnChain, setStakedLynxOnChain] = useState(0);
@@ -191,63 +180,6 @@ export function PortfolioView() {
     }
   };
 
-  const handleSolLedgerAction = async (mode: 'deposit' | 'withdraw') => {
-    const amount = Number(solLedgerAmount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      addToast({
-        type: 'error',
-        message: t('portfolio.invalidSolAmount', 'Enter a valid SOL amount.'),
-      });
-      return;
-    }
-    if (mode === 'withdraw' && portfolio && amount > portfolio.solBalance) {
-      addToast({
-        type: 'error',
-        message: t('portfolio.withdrawAmountTooHigh', 'Withdrawal exceeds your available SOL balance.'),
-      });
-      return;
-    }
-
-    setIsLedgerPending(true);
-    try {
-      await executeTransaction(
-        async () => {
-          const updated = mode === 'deposit'
-            ? await depositSol(amount)
-            : await withdrawSol(amount);
-          if (updated) setPortfolio(updated);
-          return `${mode}-sol-${amount}-${Date.now()}`;
-        },
-        {
-          pendingMessage: t(
-            mode === 'deposit' ? 'portfolio.depositPending' : 'portfolio.withdrawPending',
-            mode === 'deposit' ? 'Depositing {{amount}} SOL...' : 'Withdrawing {{amount}} SOL...',
-            { amount }
-          ),
-          successMessage: t(
-            mode === 'deposit' ? 'portfolio.depositSuccess' : 'portfolio.withdrawSuccess',
-            mode === 'deposit' ? 'Deposit completed!' : 'Withdrawal completed!'
-          ),
-          errorMessage: t(
-            mode === 'deposit' ? 'portfolio.depositFailed' : 'portfolio.withdrawFailed',
-            mode === 'deposit' ? 'Failed to deposit SOL' : 'Failed to withdraw SOL'
-          ),
-          explorerUrl: (txHash) => getTxExplorerUrl(txHash),
-          suppressErrorToast: true
-        }
-      );
-      setSolLedgerAmount('');
-    } catch (err) {
-      console.error(err);
-      addToast({
-        type: 'error',
-        message: getPortfolioErrorMessage(err, t('portfolio.ledgerActionFailed', 'Failed to update SOL balance')),
-      });
-    } finally {
-      setIsLedgerPending(false);
-    }
-  };
-
   if (!portfolio) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[500px]">
@@ -269,8 +201,6 @@ export function PortfolioView() {
 
   const pendingRewards = pendingRewardsOnChain;
   const hasPendingRewards = pendingRewards > 0;
-  const solLedgerValue = Number(solLedgerAmount);
-  const isSolLedgerAmountInvalid = !Number.isFinite(solLedgerValue) || solLedgerValue <= 0;
 
   return (
     <div className="p-8 max-w-7xl mx-auto">
@@ -319,7 +249,6 @@ export function PortfolioView() {
               </div>
               <div>
                 <h3 className="text-sm font-bold text-white tracking-widest uppercase mb-1">{t('portfolio.walletTab', 'Wallet')}</h3>
-                {connectionLabel && <p className="text-[10px] text-[#A1A1AA] font-mono tracking-tight">{connectionLabel}</p>}
               </div>
             </div>
 
@@ -341,43 +270,9 @@ export function PortfolioView() {
                       <div className="font-mono font-bold text-[#9945FF]">{formatNumber(portfolio.lynxBalance || 0)}</div>
                     </div>
                  </div>
-                 <div className="bg-[#141417] p-4 rounded border border-[#27272A]">
-                    <div className="text-[9px] text-[#71717A] uppercase font-bold tracking-widest mb-3">{t('portfolio.solLedger', 'SOL Ledger')}</div>
-                    <div className="flex flex-col sm:flex-row gap-3">
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={solLedgerAmount}
-                        onChange={(e) => setSolLedgerAmount(e.target.value)}
-                        placeholder={t('portfolio.solLedgerPlaceholder', '0.00 SOL')}
-                        className="flex-1 bg-[#18181B] border border-[#27272A] rounded p-3 text-sm text-white outline-none focus:border-[#00FFD1]"
-                      />
-                      <div className="grid grid-cols-2 gap-2 sm:w-56">
-                        {!isManagedAccount && (
-                          <button
-                            onClick={() => handleSolLedgerAction('deposit')}
-                            disabled={isLedgerPending || isSolLedgerAmountInvalid}
-                            className="rounded bg-[#00FFD1] text-black px-3 py-2 text-[10px] font-black uppercase tracking-widest disabled:opacity-50 disabled:cursor-not-allowed"
-                          >
-                            {t('portfolio.deposit', 'Deposit')}
-                          </button>
-                        )}
-                        <button
-                          onClick={() => handleSolLedgerAction('withdraw')}
-                          disabled={isLedgerPending || isSolLedgerAmountInvalid}
-                          className={cn("rounded bg-[#18181B] text-white border border-[#27272A] px-3 py-2 text-[10px] font-black uppercase tracking-widest disabled:opacity-50 disabled:cursor-not-allowed", isManagedAccount && "col-span-2")}
-                        >
-                          {t('portfolio.withdraw', 'Withdraw')}
-                        </button>
-                      </div>
-                    </div>
-                    {isManagedAccount && (
-                      <p className="text-[9px] text-[#71717A] mt-2">
-                        {t('portfolio.managedDepositHint', 'Use Buy Crypto below to add SOL to your account.')}
-                      </p>
-                    )}
-                 </div>
+                 <p className="text-[10px] text-[#71717A] leading-relaxed">
+                    {t('portfolio.selfCustodyNote', 'Your SOL and LYNX always stay in your own wallet. LYNX never holds your funds: every bet, duel and order is signed by you and lives on the blockchain.')}
+                 </p>
                </div>
 
                <div className="bg-[#141417] p-6 rounded border border-[#27272A] flex flex-col items-center text-center">

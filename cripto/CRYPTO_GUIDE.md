@@ -1,5 +1,7 @@
 # Lynx Crypto Module — Complete Guide
 
+> **Aviso (2026-12-15):** desactualizado (Anchor 0.30.1, problema del IDL ya resuelto, sin límites de exposición). Ver [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
+
 ## Architecture
 
 ```

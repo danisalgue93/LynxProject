@@ -11,14 +11,17 @@ pub const TREASURY_EVENT_FEE_BPS: u64 = 500;
 pub const GLOBAL_TRADE_FEE_BPS: u64 = 0;
 pub const LYNX_EVENT_BURN_BPS: u64 = 1_500;
 
-// Minting split for LYNX emitted on resolved SOL markets:
-// 30% participants (users) / 60% order book / 10% treasury (whitepaper PASO 4).
-// The treasury share gives the protocol a LYNX inventory, the FIRST source used
-// to settle a lost 1v1vP before the order book or minting (PASO 12).
-// The three shares MUST sum to BPS_DENOMINATOR (10_000).
-pub const LYNX_PARTICIPANT_BPS: u64 = 3_000;
+// Minting split for LYNX emitted on resolved SOL markets, as shares of the
+// tier formula (SOL bet × tier ratio): 10% participants (users) / 60% order
+// book / 10% treasury. The remaining 20% is NOT minted (decision 2026-12-14).
+// With 30% to participants, betting the same amount on both sides of a market
+// cost only the 10% event fee and minted LYNX at ≈0.33 SOL each, risk free;
+// at 10% that costs 1 SOL per LYNX, the same as the 1:1 listing price.
+pub const LYNX_PARTICIPANT_BPS: u64 = 1_000;
 pub const LYNX_TREASURY_BPS: u64 = 1_000;
 pub const LYNX_INITIAL_SALE_BPS: u64 = 6_000;
+// Share of the tier formula that is actually minted: the three shares above.
+pub const LYNX_EMITTED_BPS: u64 = LYNX_PARTICIPANT_BPS + LYNX_TREASURY_BPS + LYNX_INITIAL_SALE_BPS;
 
 // LYNX has 6 decimals. 1 SOL = 1_000_000_000 lamports should mint
 // 1 LYNX = 1_000_000 micro-LYNX, so lamports / 1_000.

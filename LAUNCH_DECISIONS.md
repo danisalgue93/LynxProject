@@ -1,5 +1,7 @@
 # Lynx — Launch Decisions and Readiness Map
 
+> **Aviso (2026-12-15):** las decisiones siguen vigentes salvo las cambiadas después; el estado de cada una está al día en [docs/DECISIONS.md](docs/DECISIONS.md).
+
 **Decisions recorded:** 2026-07-17. **Verified against the source:** 2026-07-17.
 
 This document has two jobs. First, it records the operator's launch decisions —

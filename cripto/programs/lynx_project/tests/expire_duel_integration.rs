@@ -26,6 +26,15 @@ use solana_sdk::{
 use std::str::FromStr;
 
 fn pid() -> Pubkey { Pubkey::from_str("CiKuW8r71WnTLkGAKvFyYhtV2UhuJ4j8swDPDc8PEXvu").unwrap() }
+
+/// Límites de exposición sin tope (los casos de límites tienen su propia prueba).
+fn risk_limits_state(config: Pubkey) -> (Pubkey, lynx_project::state::RiskLimits) {
+    let (pda, bump) = Pubkey::find_program_address(&[b"risk_limits", config.as_ref()], &pid());
+    (pda, lynx_project::state::RiskLimits {
+        config, max_user_lamports: u64::MAX, max_market_lamports: u64::MAX, max_tvl_lamports: u64::MAX,
+        tvl_lamports: 0, bump,
+    })
+}
 fn bytes<T: AccountSerialize>(s: &T) -> Vec<u8> { let mut d = Vec::new(); s.try_serialize(&mut d).unwrap(); d }
 fn racct(data: Vec<u8>, extra: u64) -> Account {
     Account { lamports: Rent::default().minimum_balance(data.len()) + extra, data, owner: pid(), executable: false, rent_epoch: 0 }
@@ -84,6 +93,8 @@ async fn setup(duel_type: DuelType, status: DuelStatus, expires_ts: i64) -> Setu
     pt.add_account(duel, racct(bytes(&d), 0));
     // The vault holds the creator's stake on top of its own rent-exempt minimum.
     pt.add_account(duel_vault, racct(bytes(&DuelVault { duel, bump: vb }), DUEL_AMOUNT));
+    let (rl_pda, rl) = risk_limits_state(config);
+    pt.add_account(rl_pda, racct(bytes(&rl), 0));
     let ctx = pt.start_with_context().await;
     Setup { ctx, config, market, duel, duel_vault, creator }
 }
@@ -105,6 +116,7 @@ async fn expire(s: &mut Setup, refund_to: Pubkey) -> Result<(), BanksClientError
             parent_market: s.market,
             duel_vault: s.duel_vault,
             creator: refund_to,
+            risk_limits: risk_limits_state(s.config).0,
         }
         .to_account_metas(None),
         data: lynx_project::instruction::ExpireDuel {}.data(),

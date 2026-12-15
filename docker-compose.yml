@@ -10,12 +10,15 @@ volumes:
 
 # ─────────────────────────────────────────────────────────────────────────────
 # SECURITY NOTE — Secrets management:
-#   Sensitive env vars (TREASURY_SECRET_KEY, MANAGED_WALLET_SEED, RESEND_API_KEY,
-#   ADMIN_API_TOKEN) are currently passed as Docker environment variables.
-#   In production, these SHOULD be delivered via Docker Secrets (docker swarm)
-#   or an external secrets manager (HashiCorp Vault, AWS Secrets Manager,
-#   GCP Secret Manager). The `:?` suffix on required vars ensures the
-#   container fails to start if they are missing.
+#   The server never holds user funds or the treasury key (decision 2026-12-14).
+#   Its only private key is the keeper's (it pays network fees for automatic
+#   payouts and cannot move anyone's money), mounted as a file secret from
+#   ./secrets/keeper_keypair. Each admin wallet's password hash and TOTP secret
+#   (ADMIN_PASSWORD_HASH_<wallet>, ADMIN_TOTP_SECRET_<wallet>, written by
+#   `npm run configurar-admin`) go in ./secrets/admin.env. Both files are
+#   gitignored; in production prefer a secrets manager (AWS Secrets Manager…)
+#   that materialises them. The `:?` suffix on required vars makes the
+#   container fail to start if they are missing.
 # ─────────────────────────────────────────────────────────────────────────────
 services:
 
@@ -127,16 +130,18 @@ services:
       REFRESH_EXPIRY:       ${REFRESH_EXPIRY:-7d}
       CORS_ORIGIN:          ${CORS_ORIGIN:?CORS_ORIGIN is required}
       ADMIN_WALLETS:        ${ADMIN_WALLETS:?ADMIN_WALLETS is required}
-      TREASURY_WALLET:      ${TREASURY_WALLET:?TREASURY_WALLET is required}
-      TREASURY_SECRET_KEY:  ${TREASURY_SECRET_KEY:-/run/secrets/treasury_secret_key}
-      MANAGED_WALLET_SEED:  ${MANAGED_WALLET_SEED:-/run/secrets/managed_wallet_seed}
       SOLANA_CLUSTER:       ${SOLANA_CLUSTER:-mainnet-beta}
-      SOLANA_RPC_URL:       ${SOLANA_RPC_URL:-https://api.mainnet-beta.solana.com}
-      PROGRAM_ID:           ${PROGRAM_ID:-}
-      LYNX_MINT:            ${LYNX_MINT:-}
-      REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION:-true}
-      RESEND_API_KEY:       ${RESEND_API_KEY:?RESEND_API_KEY is required}
-      EMAIL_FROM:           ${EMAIL_FROM:-noreply@lynxmarket.io}
+      # A paid RPC (Helius): the public node rate-limits and drops connections.
+      SOLANA_RPC_URL:       ${SOLANA_RPC_URL:?SOLANA_RPC_URL is required (paid RPC, e.g. Helius)}
+      PROGRAM_ID:           ${PROGRAM_ID:?PROGRAM_ID is required}
+      LYNX_MINT:            ${LYNX_MINT:?LYNX_MINT is required}
+      # Keeper (automatic payouts): read from the mounted file secret.
+      KEEPER_KEYPAIR_BS58:  /run/secrets/keeper_keypair
+      KEEPER_LOW_BALANCE_SOL: ${KEEPER_LOW_BALANCE_SOL:-0.5}
+      # Operator alerts by email (keeper running out of SOL, …).
+      RESEND_API_KEY:       ${RESEND_API_KEY:?RESEND_API_KEY is required (operator alerts)}
+      EMAIL_FROM:           ${EMAIL_FROM:?EMAIL_FROM is required (a Resend-verified domain)}
+      ALERT_EMAILS:         ${ALERT_EMAILS:?ALERT_EMAILS is required (comma-separated operator emails)}
       APP_URL:              ${APP_URL:?APP_URL is required (e.g. https://yourdomain.com)}
       SENTRY_DSN:           ${SENTRY_DSN:-}
     # AP-03: Container security hardening
@@ -160,9 +165,13 @@ services:
       migrate:
         condition: service_completed_successfully
     networks: [lynx]
+    # ADMIN_PASSWORD_HASH_<wallet> / ADMIN_TOTP_SECRET_<wallet> for each admin
+    # wallet; without them the Administración tab cannot be unlocked.
+    env_file:
+      - path: ./secrets/admin.env
+        required: true
     secrets:
-      - treasury_secret_key
-      - managed_wallet_seed
+      - keeper_keypair
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:4000/api/health || exit 1"]
       interval: 30s
@@ -209,6 +218,9 @@ services:
       BACKEND_URL:        http://backend:4000
       CORS_ORIGIN:        ${CORS_ORIGIN:-}
       MOONPAY_SECRET_KEY: ${MOONPAY_SECRET_KEY:-}
+      # The web server adds the RPC node to its Content-Security-Policy
+      # (connect-src); without it the browser refuses to talk to Helius.
+      SOLANA_RPC_URL:     ${SOLANA_RPC_URL:-}
     depends_on:
       backend:
         condition: service_healthy
@@ -264,11 +276,10 @@ services:
       sh -c "trap exit TERM; while :; do certbot renew; sleep 12h & wait $${!}; done"
     profiles: [certbot]   # only starts when explicitly included: --profile certbot
 
-# ── Docker Secrets (external) ──────────────────────────────────────────────────
-# Create with: docker secret create treasury_secret_key /path/to/key
-#   and:       docker secret create managed_wallet_seed /path/to/seed
+# ── Secrets (files, gitignored) ────────────────────────────────────────────────
+# ./secrets/keeper_keypair: the keeper's base58 secret key, one line. `external`
+# secrets only work under Docker Swarm, which this compose does not use, so the
+# old external treasury/managed-wallet secrets could never be mounted.
 secrets:
-  treasury_secret_key:
-    external: true
-  managed_wallet_seed:
-    external: true
+  keeper_keypair:
+    file: ./secrets/keeper_keypair

@@ -1,5 +1,7 @@
 # Lynx — Operations Runbook
 
+> **Aviso (2026-12-15):** el §4 describe el sistema antiguo (oráculo, panel aparte, espera de 1 h). Hoy los mercados se resuelven en «Administración» con las dos wallets, al instante (ver [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). El resto sigue siendo válido.
+
 Procedures for when something is wrong in production. Written to be followed at
 3am by whoever is on call, without having to reason from first principles.
 

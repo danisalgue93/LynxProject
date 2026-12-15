@@ -1,5 +1,7 @@
 # Lynx integrations
 
+> **Aviso (2026-12-15):** ya no hay acceso con correo ni Magic Link: solo wallet. MoonPay se mantiene para comprar SOL con tarjeta.
+
 ## Project location
 
 Edited project:

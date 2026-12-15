@@ -1,5 +1,7 @@
 # Lynx Crypto — Solana / Anchor
 
+> **Aviso (2026-12-15):** desactualizado en varios puntos: duelos, staking y DAO ya están en la cadena (no los custodia el servidor), la ventana de disputa es 0, la comisión de los duelos es el 10 % y hay instrucciones nuevas de límites (`init_risk_limits`, `execute_set_risk_limits`). Ver [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
+
 ## Modelo de confianza (custodia) — léelo antes de todo lo demás
 
 - **Mercados de predicción y libro LYNX/SOL:** no-custodial. Los fondos viven en cuentas (PDAs) propiedad del programa Anchor desde el momento en que compras o pones una orden — nunca en una wallet de un operador. Tú firmas cada acción con tu propia wallet.

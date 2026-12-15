@@ -79,6 +79,7 @@ describe('buildConfirmMarketResultTx', () => {
       [pda(Buffer.from('vault'), market.toBuffer()).toBase58(), false, true],
       [pda(Buffer.from('rewards_vault')).toBase58(), false, true],
       [treasury.toBase58(), false, true],
+      [pda(Buffer.from('risk_limits'), config.toBuffer()).toBase58(), false, true],
     ]);
     expect(tx.feePayer?.toBase58()).toBe(signer.toBase58());
   });
@@ -174,5 +175,55 @@ describe('matchesChain', () => {
     const fakeProposal = Keypair.generate().publicKey.toBase58();
     expect(await matchesChain(reader(marketBytes(id, shown.title, 2), proposalBytes(4n, market, 1)), shown,
       { pubkey: fakeProposal, result: 'Yes' })).toBe(false);
+  });
+});
+
+// --- Límites de exposición (RiskLimits) ---------------------------------------
+
+describe('exposure-limit builders', () => {
+  const riskLimits = pda(Buffer.from('risk_limits'), config.toBuffer());
+  const limits = { maxUserSol: 1.5, maxMarketSol: 250, maxTvlSol: 1000 };
+  const lamports = (sol: number) => BigInt(Math.round(sol * 1e9));
+
+  it('initializes the limits with the InitRiskLimits accounts and three u64 lamport amounts', () => {
+    const admin = Keypair.generate().publicKey;
+    const ix = lynx.buildInitRiskLimitsTx({ admin, limits }).instructions[0];
+    expect(ix.data.subarray(0, 8)).toEqual(disc('init_risk_limits'));
+    expect(ix.data.readBigUInt64LE(8)).toBe(lamports(1.5));
+    expect(ix.data.readBigUInt64LE(16)).toBe(lamports(250));
+    expect(ix.data.readBigUInt64LE(24)).toBe(lamports(1000));
+    expect(keysOf(ix)).toEqual([
+      [config.toBase58(), false, false],
+      [riskLimits.toBase58(), false, true],
+      [admin.toBase58(), true, true],
+      [SystemProgram.programId.toBase58(), false, false],
+    ]);
+  });
+
+  it('proposes SetRiskLimits as GovernanceAction variant 6 with the three amounts', () => {
+    const proposer = Keypair.generate().publicKey;
+    const { tx, proposal } = lynx.buildProposeRiskLimitsTx({ proposer, limits, proposalSeq: 7n });
+    const ix = tx.instructions[0];
+    expect(ix.data.subarray(0, 8)).toEqual(disc('propose_action'));
+    expect(ix.data[8]).toBe(6);
+    expect(ix.data.readBigUInt64LE(9)).toBe(lamports(1.5));
+    expect(ix.data.readBigUInt64LE(17)).toBe(lamports(250));
+    expect(ix.data.readBigUInt64LE(25)).toBe(lamports(1000));
+    expect(ix.data).toHaveLength(8 + 1 + 24);
+    const seq = Buffer.alloc(8); seq.writeBigUInt64LE(7n);
+    expect(proposal.equals(pda(Buffer.from('gov_proposal'), multisig.toBuffer(), seq))).toBe(true);
+  });
+
+  it('executes it with the ExecuteSetRiskLimits accounts (no signer besides the fee payer)', () => {
+    const payer = Keypair.generate().publicKey;
+    const proposal = Keypair.generate().publicKey;
+    const ix = lynx.buildExecuteSetRiskLimitsTx({ payer, proposal }).instructions[0];
+    expect(ix.data).toEqual(disc('execute_set_risk_limits'));
+    expect(keysOf(ix)).toEqual([
+      [config.toBase58(), false, false],
+      [multisig.toBase58(), false, false],
+      [proposal.toBase58(), false, true],
+      [riskLimits.toBase58(), false, true],
+    ]);
   });
 });

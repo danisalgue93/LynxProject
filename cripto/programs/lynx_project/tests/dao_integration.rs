@@ -4,6 +4,7 @@
 use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData, ToAccountMetas};
 use lynx_project::state::{DaoProposal, DaoProposalStatus, DaoVote, ProtocolConfig, StakePosition};
 use solana_program_test::{BanksClientError, ProgramTest, ProgramTestContext};
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account,
     instruction::Instruction,
@@ -11,7 +12,6 @@ use solana_sdk::{
     pubkey::Pubkey,
     rent::Rent,
     signature::{Keypair, Signer},
-    system_program,
     transaction::Transaction,
 };
 use std::str::FromStr;
@@ -68,7 +68,7 @@ fn stake_position(owner: Pubkey, amount: u64) -> StakePosition {
 }
 
 async fn fund(ctx: &mut ProgramTestContext, who: &Pubkey) {
-    ctx.set_account(who, &Account { lamports: 10 * LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }.into());
+    ctx.set_account(who, &Account { lamports: 10 * LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }.into());
 }
 async fn send(ctx: &mut ProgramTestContext, ix: Instruction, extra: &[&Keypair]) -> Result<(), BanksClientError> {
     let bh = ctx.banks_client.get_latest_blockhash().await.unwrap();
@@ -87,7 +87,7 @@ fn create_ix(admin: &Pubkey, id: u64, title: &str, duration: i64) -> Instruction
             config: config_pda().0,
             proposal: proposal_pda(id).0,
             admin: *admin,
-            system_program: system_program::id(),
+            system_program: system_program::ID,
         }.to_account_metas(None),
         data: lynx_project::instruction::CreateDaoProposal { proposal_id: id, title: title.to_string(), duration_seconds: duration }.data(),
     }
@@ -101,7 +101,7 @@ fn vote_ix(voter: &Pubkey, id: u64, yes: bool) -> Instruction {
             stake_position: stake_pda(voter).0,
             vote: vote_pda(&proposal, voter).0,
             voter: *voter,
-            system_program: system_program::id(),
+            system_program: system_program::ID,
         }.to_account_metas(None),
         data: lynx_project::instruction::CastDaoVote { vote_yes: yes }.data(),
     }

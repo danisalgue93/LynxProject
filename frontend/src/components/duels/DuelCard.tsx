@@ -9,7 +9,6 @@ import { useProgram } from '@/src/hooks/useProgram';
 import { useBlockchainTransaction } from '@/src/hooks/useBlockchainTransaction';
 import { getTxExplorerUrl } from '@/src/lib/explorer';
 import { apiFetch } from '@/src/lib/api';
-import { getManagedWalletAddress, useManagedAuthSession } from '@/src/lib/auth';
 import { useTranslation } from 'react-i18next';
 
 interface DuelCardProps {
@@ -21,7 +20,6 @@ function DuelCardImpl({ duel }: DuelCardProps) {
   const { acceptDuel, cancelDuel } = useProgram();
   const { executeTransaction } = useBlockchainTransaction();
   const { publicKey } = useWallet();
-  const managedSession = useManagedAuthSession();
   const [parentMarket, setParentMarket] = useState<Market | null>(null);
   const [isAccepting, setIsAccepting] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
@@ -40,7 +38,7 @@ function DuelCardImpl({ duel }: DuelCardProps) {
 
   const isOpen = duel.status === DuelStatus.OPEN;
   const isLynx = duel.currency === 'LYNX';
-  const currentWallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession) || '';
+  const currentWallet = publicKey?.toBase58() || '';
   const isCreator = Boolean(currentWallet && duel.creator === currentWallet);
   const isRival = Boolean(currentWallet && duel.rival === currentWallet);
   // El ganador se lleva el bote de los dos menos el 10 % de comisión (5 % para

@@ -13,9 +13,10 @@ use lynx_project::state::{
     ProtocolConfig, UserPosition,
 };
 use solana_program_test::ProgramTest;
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account, instruction::Instruction, program_option::COption, program_pack::Pack,
-    pubkey::Pubkey, rent::Rent, signature::{Keypair, Signer}, system_program,
+    pubkey::Pubkey, rent::Rent, signature::{Keypair, Signer},
     transaction::Transaction,
 };
 use std::str::FromStr;
@@ -115,7 +116,7 @@ async fn keeper_fills_a_lynx_limit_order_and_burns_its_slice() {
     let mut ctx = pt.start_with_context().await;
     ctx.set_account(&keeper.pubkey(), &Account {
         lamports: 5 * solana_sdk::native_token::LAMPORTS_PER_SOL, data: vec![],
-        owner: system_program::id(), executable: false, rent_epoch: 0,
+        owner: system_program::ID, executable: false, rent_epoch: 0,
     }.into());
 
     let ix = Instruction {
@@ -123,7 +124,7 @@ async fn keeper_fills_a_lynx_limit_order_and_burns_its_slice() {
         accounts: lynx_project::accounts::ExecutePredictionLimitOrderLynx {
             config: config_pda, market: market_pda, order: order_pda, escrow: escrow_pda,
             lynx_mint, market_lynx_vault: lynx_vault_pda, position: position_pda,
-            payer: keeper.pubkey(), token_program: spl_token::id(), system_program: system_program::id(),
+            payer: keeper.pubkey(), token_program: spl_token::id(), system_program: system_program::ID,
         }.to_account_metas(None),
         data: lynx_project::instruction::ExecutePredictionLimitOrderLynx {}.data(),
     };
@@ -181,7 +182,7 @@ async fn owner_cancels_a_lynx_limit_order_and_is_refunded() {
     let mut ctx = pt.start_with_context().await;
     ctx.set_account(&owner.pubkey(), &Account {
         lamports: solana_sdk::native_token::LAMPORTS_PER_SOL, data: vec![],
-        owner: system_program::id(), executable: false, rent_epoch: 0,
+        owner: system_program::ID, executable: false, rent_epoch: 0,
     }.into());
 
     let ix = Instruction {

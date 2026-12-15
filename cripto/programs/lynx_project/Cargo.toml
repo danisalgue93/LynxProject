@@ -17,15 +17,22 @@ idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
 default = []
 
 [dependencies]
-anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
-anchor-spl = { version = "0.31.1", default-features = false, features = ["mint", "token", "token_2022", "associated_token"] }
+# Anchor 1.2.2 with its `solana-v4` crate generation (2026-12-15): the same
+# solana-pubkey 4 / solana-instruction 3.5 line as solana-program-test 4.3.2,
+# whose SBPF runtime (solana-sbpf 0.23) executes SBPF v3 — the only format
+# devnet accepts for deployments since SIMD-0500.
+anchor-lang = { version = "=1.2.2", default-features = false, features = ["init-if-needed", "solana-v4"] }
+anchor-spl = { version = "=1.2.2", default-features = false, features = ["mint", "token", "token_2022", "associated_token", "solana-v4"] }
 
-# Integration tests only. Kept on the same solana line as the solana-program
-# that anchor-lang 0.31.1 resolves (2.1.x), so the test crate and the program
-# share a single solana-program version (a mismatch produces two incompatible
-# Pubkey types, the same class of error the removed vendored patch caused).
+# Integration tests only. Must stay on the same solana crate line as anchor
+# (pubkey 4 / instruction 3.5), or the test crate sees two incompatible
+# Pubkey/Instruction types. 4.3.2 is the newest program-test on that line; its
+# solana-sbpf 0.23 defines SBPF v3 exactly as devnet's 0.27 does. Build the .so
+# with `cargo build-sbf --tools-version v1.58 --arch v3`.
 [dev-dependencies]
-solana-program-test = "~2.1"
-solana-sdk = "~2.1"
+# Since Agave 3.x the crate is empty unless this feature is enabled.
+solana-program-test = { version = "=4.3.2", features = ["agave-unstable-api"] }
+solana-sdk = "4.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-spl-token = { version = "~7.0", features = ["no-entrypoint"] }
+# Imported as `spl_token` so the tests keep their paths (state::Account, id()).
+spl-token = { package = "spl-token-interface", version = "3" }

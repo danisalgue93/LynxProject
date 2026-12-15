@@ -56,6 +56,67 @@ export const unlockAdmin = (password: string, code: string) =>
 
 export const lockAdmin = () => apiFetch<{ ok: true }>('/admin/lock', { method: 'POST' });
 
+// --- Límites de exposición (RiskLimits) ------------------------------------------
+
+/** Cantidades en lamports, como texto (u64). */
+export type LamportLimits = { maxUserLamports: string; maxMarketLamports: string; maxTvlLamports: string };
+
+export type AdminRiskLimitsProposal = {
+  pubkey: string;
+  proposer: string;
+  limits: LamportLimits | null;
+  approvals: string[];
+  thresholdReachedTs: number;
+  createdTs: number;
+  expiresTs: number;
+};
+
+export type AdminRiskLimits = {
+  me: string;
+  now: number;
+  multisig: { address: string; signers: string[]; threshold: number; proposalSeq: string };
+  configAdmin: string;
+  limits: (LamportLimits & { address: string; tvlLamports: string }) | null;
+  proposals: AdminRiskLimitsProposal[];
+};
+
+export const fetchAdminRiskLimits = (fresh = false) =>
+  apiFetch<AdminRiskLimits>(fresh ? '/admin/risk-limits?fresh=1' : '/admin/risk-limits');
+
+const SET_RISK_LIMITS_VARIANT = 6;
+
+/**
+ * ¿Es esta cuenta una propuesta abierta de cambio de límites con estas cifras
+ * exactas? Igual que matchesChain: lo que se firma tiene que ser lo que se ve.
+ */
+export async function riskLimitsProposalMatchesChain(
+  connection: ChainReader,
+  proposal: Pick<AdminRiskLimitsProposal, 'pubkey' | 'limits'>,
+): Promise<boolean> {
+  if (!proposal.limits) return false;
+  const key = new PublicKey(proposal.pubkey);
+  const [info] = await connection.getMultipleAccountsInfo([key]);
+  if (!info) return false;
+  const data = info.data;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let o = 8 + 32 + 32; // discriminador, multisig, proposer
+  const id = view.getBigUint64(o, true); o += 8;
+  if (data[o] !== SET_RISK_LIMITS_VARIANT) return false;
+  o += 1;
+  const maxUser = view.getBigUint64(o, true); o += 8;
+  const maxMarket = view.getBigUint64(o, true); o += 8;
+  const maxTvl = view.getBigUint64(o, true); o += 8;
+  o += 32 * 5 + 1 + 8; // approvals, approval_count, threshold_reached_ts
+  const executed = data[o] === 1;
+  const cancelled = data[o + 1] === 1;
+  return governanceProposalPda(id).equals(key)
+    && maxUser.toString() === proposal.limits.maxUserLamports
+    && maxMarket.toString() === proposal.limits.maxMarketLamports
+    && maxTvl.toString() === proposal.limits.maxTvlLamports
+    && !executed
+    && !cancelled;
+}
+
 export const fetchResolutions = (fresh = false) =>
   apiFetch<AdminResolutions>(fresh ? '/admin/resolutions?fresh=1' : '/admin/resolutions');
 
@@ -153,7 +214,9 @@ export const ADMIN_PROGRAM_ERRORS: Record<number, { name: string; key: string; f
   6025: { name: 'ProposalAlreadyExecuted', key: 'admin.errors.alreadyExecuted', fallback: 'This proposal has already been carried out.' },
   6026: { name: 'ProposalCancelled', key: 'admin.errors.cancelled', fallback: 'This proposal was already rejected or withdrawn.' },
   6032: { name: 'ProtocolPaused', key: 'admin.errors.paused', fallback: 'The protocol is paused.' },
+  6031: { name: 'TimelockNotElapsed', key: 'admin.errors.timelock', fallback: 'The one-hour waiting time after both signatures has not passed yet.' },
   6037: { name: 'NotProposer', key: 'admin.errors.notProposer', fallback: 'Only the other signer wallet can reject this proposal.' },
+  6062: { name: 'InvalidRiskLimits', key: 'admin.errors.invalidLimits', fallback: 'Every limit must be greater than zero.' },
 };
 
 type Translate = (key: string, fallback: string) => string;

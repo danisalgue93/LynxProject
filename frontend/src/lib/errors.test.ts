@@ -1,6 +1,6 @@
 // Los fallos de conexión se explican en vez de enseñar el texto técnico en inglés.
 import { describe, expect, it } from 'vitest';
-import { describeConnectionProblem, getErrorMessage } from './errors';
+import { describeConnectionProblem, describeLimitError, getErrorMessage } from './errors';
 
 describe('describeConnectionProblem', () => {
   it('recognises the Solana node not answering (the duel-accept error)', () => {
@@ -29,5 +29,18 @@ describe('describeConnectionProblem', () => {
       .not.toMatch(/blockhash|TypeError/);
     expect(getErrorMessage('failed to get recent blockhash: TypeError: Failed to fetch'))
       .not.toMatch(/blockhash|TypeError/);
+  });
+});
+
+describe('describeLimitError', () => {
+  it('explains the three exposure-limit refusals of the program', () => {
+    expect(describeLimitError('Transaction simulation failed: custom program error: 0x17ab')?.key).toBe('errors.userLimit');
+    expect(describeLimitError('custom program error: 0x17AC')?.key).toBe('errors.marketLimit');
+    expect(describeLimitError('custom program error: 0x17ad')?.key).toBe('errors.tvlLimit');
+  });
+
+  it('leaves any other program error alone', () => {
+    expect(describeLimitError('custom program error: 0x1773')).toBeNull();
+    expect(describeLimitError('User rejected the request')).toBeNull();
   });
 });

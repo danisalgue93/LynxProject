@@ -13,6 +13,7 @@ use anchor_lang::{AccountSerialize, InstructionData, ToAccountMetas};
 use lynx_project::constants::LYNX_EVENT_BURN_BPS;
 use lynx_project::state::{Currency, Market, MarketStatus, Outcome, ProtocolConfig};
 use solana_program_test::{ProgramTest, ProgramTestContext};
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account,
     clock::Clock,
@@ -23,7 +24,6 @@ use solana_sdk::{
     pubkey::Pubkey,
     rent::Rent,
     signature::{Keypair, Signer},
-    system_program,
     transaction::Transaction,
 };
 use std::str::FromStr;
@@ -169,7 +169,7 @@ async fn buying_into_a_lynx_market_works() {
     // Buyer funds rent for the position PDA and the market LYNX vault it creates.
     pt.add_account(
         buyer.pubkey(),
-        Account { lamports: 5 * LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 },
+        Account { lamports: 5 * LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 },
     );
     // NOTE: lynx_vault_pda and position_pda are deliberately NOT seeded — the
     // instruction creates them via init_if_needed, which is part of what makes
@@ -192,7 +192,7 @@ async fn buying_into_a_lynx_market_works() {
             market_lynx_vault: lynx_vault_pda,
             payer: buyer.pubkey(),
             token_program: spl_token::id(),
-            system_program: system_program::id(),
+            system_program: system_program::ID,
         }
         .to_account_metas(None),
         data: lynx_project::instruction::InitMarketLynxVault {}.data(),
@@ -216,7 +216,7 @@ async fn buying_into_a_lynx_market_works() {
             market_lynx_vault: lynx_vault_pda,
             buyer: buyer.pubkey(),
             token_program: spl_token::id(),
-            system_program: system_program::id(),
+            system_program: system_program::ID,
         }
         .to_account_metas(None),
         data: lynx_project::instruction::BuyPositionLynxWithBurn {

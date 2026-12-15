@@ -31,12 +31,6 @@ vi.mock('@solana/wallet-adapter-react', () => ({
 
 vi.mock('@/src/context/AuthContext', () => ({
   useAuth: () => ({
-    login: vi.fn(),
-    register: vi.fn(),
-    verifyEmail: vi.fn(),
-    requestPasswordReset: vi.fn(),
-    resetPassword: vi.fn(),
-    changePassword: vi.fn(),
     loginWithWallet: authMock.loginWithWallet,
   }),
 }));
@@ -46,7 +40,6 @@ vi.mock('@/src/context/AuthContext', () => ({
 const baseProps = {
   isOpen: true,
   onClose: vi.fn(),
-  defaultMode: 'login' as const,
 };
 
 // ── tests ────────────────────────────────────────────────────────────────────
@@ -63,24 +56,9 @@ describe('AuthModal', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('renders "Sign in" heading in login mode', () => {
+  it('renders the "Sign in" heading', () => {
     render(<AuthModal {...baseProps} />);
     expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
-  });
-
-  it('renders "Create account" heading in signup mode', () => {
-    render(<AuthModal {...baseProps} defaultMode="signup" />);
-    expect(screen.getByRole('heading', { name: 'Create account' })).toBeInTheDocument();
-  });
-
-  it('renders "Recover password" heading in forgot mode', () => {
-    render(<AuthModal {...baseProps} defaultMode="forgot" />);
-    expect(screen.getByRole('heading', { name: 'Recover password' })).toBeInTheDocument();
-  });
-
-  it('renders "Change password" heading in change mode', () => {
-    render(<AuthModal {...baseProps} defaultMode="change" />);
-    expect(screen.getByRole('heading', { name: 'Change password' })).toBeInTheDocument();
   });
 
   it('calls onClose when the close button is clicked', () => {
@@ -90,41 +68,25 @@ describe('AuthModal', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('shows the wallet sign-in button in login mode', () => {
+  it('shows the wallet sign-in button', () => {
     render(<AuthModal {...baseProps} />);
     expect(screen.getByText('Sign in with wallet')).toBeInTheDocument();
   });
 
-  it('hides the wallet button in change-password mode', () => {
-    render(<AuthModal {...baseProps} defaultMode="change" />);
-    expect(screen.queryByText('Sign in with wallet')).not.toBeInTheDocument();
-  });
-
-  it('shows "Forgot password?" link in login mode', () => {
+  // Since 2026-12-14 the only way in is a wallet: no email, password,
+  // account creation or password recovery anywhere in the modal.
+  it('offers no email or password sign-in', () => {
     render(<AuthModal {...baseProps} />);
-    expect(screen.getByText('Forgot password?')).toBeInTheDocument();
-  });
-
-  it('shows "Create account" link in login mode', () => {
-    render(<AuthModal {...baseProps} />);
-    expect(screen.getByText('Create account')).toBeInTheDocument();
-  });
-
-  it('shows "Back to login" link in signup mode', () => {
-    render(<AuthModal {...baseProps} defaultMode="signup" />);
-    expect(screen.getByText('Back to login')).toBeInTheDocument();
-  });
-
-  it('renders email and password inputs in login mode', () => {
-    render(<AuthModal {...baseProps} />);
-    expect(screen.getByPlaceholderText('Email')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Password')).toBeInTheDocument();
-  });
-
-  it('renders only email input in forgot mode', () => {
-    render(<AuthModal {...baseProps} defaultMode="forgot" />);
-    expect(screen.getByPlaceholderText('Email')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Email')).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText('Password')).not.toBeInTheDocument();
+    expect(screen.queryByText('Create account')).not.toBeInTheDocument();
+    expect(screen.queryByText('Forgot password?')).not.toBeInTheDocument();
+  });
+
+  it('opens the wallet picker when no wallet is connected', () => {
+    render(<AuthModal {...baseProps} />);
+    fireEvent.click(screen.getByText('Sign in with wallet'));
+    expect(authMock.loginWithWallet).not.toHaveBeenCalled();
   });
 
   // Regression: with the wallet already connected, one click used to trigger

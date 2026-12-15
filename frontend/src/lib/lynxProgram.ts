@@ -105,6 +105,9 @@ const IX = {
   approveAction: Buffer.from([200, 117, 44, 13, 133, 139, 131, 36]),
   cancelProposal: Buffer.from([106, 74, 128, 146, 19, 65, 39, 23]),
   executeResolveMarketAdmin: Buffer.from([47, 108, 105, 191, 227, 174, 49, 38]),
+  // Límites de exposición (RiskLimits).
+  initRiskLimits: Buffer.from([212, 174, 127, 207, 93, 172, 86, 57]),
+  executeSetRiskLimits: Buffer.from([241, 6, 56, 85, 85, 204, 255, 251]),
 };
 
 export type DuelType = 'OneVOne' | 'OneVOneVProtocol';
@@ -313,6 +316,18 @@ export function governanceProposalPda(proposalSeq: bigint, programId = getProgra
 // TWAP del supply circulante: seeds = [b"supply_twap", config] (ver InitSupplyTwap).
 export function supplyTwapPda(programId = getProgramId()) {
   return PublicKey.findProgramAddressSync([Buffer.from('supply_twap'), configPda(programId).toBuffer()], programId)[0];
+}
+
+// Reserva del libro de órdenes (60 % de la emisión): seeds = [b"initial_sale_lynx"]
+// (ver InitInitialSaleLynxAccount en lib.rs). Es de la wallet de tesorería.
+export function initialSaleLynxPda(programId = getProgramId()) {
+  return PublicKey.findProgramAddressSync([Buffer.from('initial_sale_lynx')], programId)[0];
+}
+
+// Límites de exposición: seeds = [b"risk_limits", config] (ver InitRiskLimits en lib.rs).
+// Va al final de toda instrucción que mete o saca SOL del juego.
+export function riskLimitsPda(programId = getProgramId()) {
+  return PublicKey.findProgramAddressSync([Buffer.from('risk_limits'), configPda(programId).toBuffer()], programId)[0];
 }
 
 // RewardsVault PDA: seeds = [b"rewards_vault"] (ver ClaimStakingRewards en lib.rs).
@@ -539,6 +554,8 @@ export async function buildBuyPositionSolTx(params: {
       { pubkey: position, isSigner: false, isWritable: true },
       { pubkey: buyer, isSigner: true, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      // Límites de exposición (RiskLimits): al final, como en lib.rs.
+      { pubkey: riskLimitsPda(programId), isSigner: false, isWritable: true },
     ],
     data,
   });
@@ -831,8 +848,11 @@ export async function buildPlaceSpotOrderSellTx(params: {
   amountLynx: number;
   priceSolPerLynx: number;
   expiresTs: number;
+  // Solo la wallet de tesorería: vende desde la reserva del libro (la cuenta
+  // `initial_sale_lynx`, el 60 % de la emisión) en vez de desde su cuenta normal.
+  fromInitialSale?: boolean;
 }): Promise<{ tx: Transaction; orderId: bigint; orderPubkey: PublicKey }> {
-  const { connection, owner, amountLynx, priceSolPerLynx, expiresTs } = params;
+  const { connection, owner, amountLynx, priceSolPerLynx, expiresTs, fromInitialSale } = params;
   const programId = getProgramId();
   const { lynxMint } = await getProtocolConfigInfo(connection);
   const orderId = randomOrderId();
@@ -841,7 +861,7 @@ export async function buildPlaceSpotOrderSellTx(params: {
   const config = configPda(programId);
   const order = spotOrderPda(owner, orderId, programId);
   const escrow = spotOrderEscrowLynxPda(order, programId);
-  const userLynxAccount = await getAssociatedTokenAddress(lynxMint, owner);
+  const userLynxAccount = fromInitialSale ? initialSaleLynxPda(programId) : await getAssociatedTokenAddress(lynxMint, owner);
 
   const data = Buffer.concat([
     IX.placeSpotOrderSell,
@@ -1062,6 +1082,8 @@ export async function buildCreateDuelTx(params: {
       { pubkey: duelVault, isSigner: false, isWritable: true },
       { pubkey: creator, isSigner: true, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      // Límites de exposición (RiskLimits): al final, como en lib.rs.
+      { pubkey: riskLimitsPda(programId), isSigner: false, isWritable: true },
     ],
     data,
   });
@@ -1089,6 +1111,8 @@ export function buildAcceptDuelTx(params: {
       { pubkey: duelVault, isSigner: false, isWritable: true },
       { pubkey: rival, isSigner: true, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      // Límites de exposición (RiskLimits): al final, como en lib.rs.
+      { pubkey: riskLimitsPda(programId), isSigner: false, isWritable: true },
     ],
     data,
   });
@@ -1113,6 +1137,8 @@ export function buildCancelDuelTx(params: {
       { pubkey: creator, isSigner: true, isWritable: true },
       { pubkey: duel, isSigner: false, isWritable: true },
       { pubkey: duelVault, isSigner: false, isWritable: true },
+      // Límites de exposición (RiskLimits): al final, como en lib.rs.
+      { pubkey: riskLimitsPda(programId), isSigner: false, isWritable: true },
     ],
     data: IX.cancelDuel,
   });
@@ -1287,6 +1313,8 @@ export function buildConfirmMarketResultTx(params: {
       { pubkey: marketVaultPda(market, programId), isSigner: false, isWritable: true },
       { pubkey: rewardsVaultPda(programId), isSigner: false, isWritable: true },
       { pubkey: treasury, isSigner: false, isWritable: true },
+        // Límites de exposición (RiskLimits): al final, como en lib.rs.
+        { pubkey: riskLimitsPda(programId), isSigner: false, isWritable: true },
     ],
     data: IX.executeResolveMarketAdmin,
   });
@@ -1308,4 +1336,94 @@ export function buildRejectMarketResultTx(params: { signer: PublicKey; proposal:
     data: IX.cancelProposal,
   });
   return buildTx([ix], signer);
+}
+
+// --- Límites de exposición (RiskLimits) -------------------------------------
+//
+// Los crea una sola vez el admin del protocolo (init_risk_limits) y después solo
+// se cambian con la firma múltiple: un firmante propone SetRiskLimits, el otro la
+// aprueba y, pasada la hora de espera del gobierno, cualquiera la ejecuta
+// (execute_set_risk_limits). Las cifras van en SOL y se pasan a lamports aquí.
+
+// Índice de SetRiskLimits en el enum GovernanceAction de state.rs.
+const SET_RISK_LIMITS_VARIANT = 6;
+
+export type RiskLimitsSol = { maxUserSol: number; maxMarketSol: number; maxTvlSol: number };
+
+function riskLimitsArgs(limits: RiskLimitsSol): Buffer {
+  return Buffer.concat([
+    u64LE(toBaseUnits(limits.maxUserSol, 'SOL')),
+    u64LE(toBaseUnits(limits.maxMarketSol, 'SOL')),
+    u64LE(toBaseUnits(limits.maxTvlSol, 'SOL')),
+  ]);
+}
+
+export function buildInitRiskLimitsTx(params: { admin: PublicKey; limits: RiskLimitsSol }): Transaction {
+  const programId = getProgramId();
+  const ix = new TransactionInstruction({
+    programId,
+    // El orden DEBE coincidir con InitRiskLimits en lib.rs.
+    keys: [
+      { pubkey: configPda(programId), isSigner: false, isWritable: false },
+      { pubkey: riskLimitsPda(programId), isSigner: false, isWritable: true },
+      { pubkey: params.admin, isSigner: true, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.concat([IX.initRiskLimits, riskLimitsArgs(params.limits)]),
+  });
+  return buildTx([ix], params.admin);
+}
+
+export function buildProposeRiskLimitsTx(params: {
+  proposer: PublicKey;
+  limits: RiskLimitsSol;
+  proposalSeq: bigint;
+}): { tx: Transaction; proposal: PublicKey } {
+  const programId = getProgramId();
+  const proposal = governanceProposalPda(params.proposalSeq, programId);
+  const ix = new TransactionInstruction({
+    programId,
+    // El orden DEBE coincidir con ProposeAction en lib.rs.
+    keys: [
+      { pubkey: configPda(programId), isSigner: false, isWritable: true },
+      { pubkey: multisigPda(programId), isSigner: false, isWritable: true },
+      { pubkey: proposal, isSigner: false, isWritable: true },
+      { pubkey: params.proposer, isSigner: true, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.concat([IX.proposeAction, Buffer.from([SET_RISK_LIMITS_VARIANT]), riskLimitsArgs(params.limits)]),
+  });
+  return { tx: buildTx([ix], params.proposer), proposal };
+}
+
+export function buildApproveProposalTx(params: { signer: PublicKey; proposal: PublicKey }): Transaction {
+  const programId = getProgramId();
+  const ix = new TransactionInstruction({
+    programId,
+    // El orden DEBE coincidir con ApproveAction en lib.rs.
+    keys: [
+      { pubkey: configPda(programId), isSigner: false, isWritable: false },
+      { pubkey: multisigPda(programId), isSigner: false, isWritable: false },
+      { pubkey: params.proposal, isSigner: false, isWritable: true },
+      { pubkey: params.signer, isSigner: true, isWritable: false },
+    ],
+    data: IX.approveAction,
+  });
+  return buildTx([ix], params.signer);
+}
+
+export function buildExecuteSetRiskLimitsTx(params: { payer: PublicKey; proposal: PublicKey }): Transaction {
+  const programId = getProgramId();
+  const ix = new TransactionInstruction({
+    programId,
+    // El orden DEBE coincidir con ExecuteSetRiskLimits en lib.rs.
+    keys: [
+      { pubkey: configPda(programId), isSigner: false, isWritable: false },
+      { pubkey: multisigPda(programId), isSigner: false, isWritable: false },
+      { pubkey: params.proposal, isSigner: false, isWritable: true },
+      { pubkey: riskLimitsPda(programId), isSigner: false, isWritable: true },
+    ],
+    data: IX.executeSetRiskLimits,
+  });
+  return buildTx([ix], params.payer);
 }

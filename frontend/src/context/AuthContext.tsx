@@ -1,31 +1,23 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { apiUrl, clearAccessToken, setAccessToken } from '../lib/api';
-import { clearManagedAuthSession, saveManagedAuthSession } from '../lib/auth';
+// The old managed «email account» session key, cleared on load and logout so
+// browsers that used one before 2026-12-14 do not keep a stale copy.
+const LEGACY_MANAGED_SESSION_KEY = 'lynx_managed_auth_session';
 
+// Since 2026-12-14 the only way in is a wallet signature: no email accounts.
 export interface AuthUser {
   id: string;
-  email: string;
   displayName?: string;
   role?: 'admin' | 'user';
-  authMethod?: 'email' | 'wallet';
-  emailVerified?: boolean;
+  authMethod?: 'wallet';
   walletAddress?: string;
-  managedWalletAddress?: string;
 }
 
 interface AuthContextType {
   user: AuthUser | null;
   token: string | null;
-  login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string) => Promise<{ requiresEmailVerification?: boolean; devVerificationToken?: string; email?: string } | void>;
-  verifyEmail: (verificationToken: string) => Promise<void>;
-  requestPasswordReset: (email: string) => Promise<{ devResetToken?: string }>;
-  resetPassword: (resetToken: string, password: string) => Promise<void>;
-  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   loginWithWallet: (wallet: string, signatureMessage: string, signature: string) => Promise<void>;
   logout: () => void;
-  linkWallet: (wallet: string, signatureMessage: string, signature: string) => Promise<void>;
-  unlinkWallet: () => Promise<void>;
   refreshUser: () => Promise<void>;
   isAuthenticated: boolean;
   isAdmin: boolean;
@@ -78,18 +70,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       id: nextUser.id,
       displayName: nextUser.displayName,
       authMethod: nextUser.authMethod,
-      // Intentionally NOT storing: email, role, walletAddress, managedWalletAddress
+      // Intentionally NOT storing: role, walletAddress
     }));
-    if (nextUser.authMethod === 'email' && nextUser.managedWalletAddress) {
-      saveManagedAuthSession({
-        provider: 'email-password',
-        email: nextUser.email,
-        walletAddress: nextUser.managedWalletAddress,
-        loginAt: Date.now(),
-      });
-    } else {
-      clearManagedAuthSession();
-    }
   }, []);
 
   const clearSession = useCallback(() => {
@@ -99,7 +81,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.removeItem(STORAGE_KEY_USER);
     localStorage.removeItem(LEGACY_STORAGE_KEY_TOKEN);
     localStorage.removeItem(LEGACY_STORAGE_KEY_REFRESH);
-    clearManagedAuthSession();
+    localStorage.removeItem(LEGACY_MANAGED_SESSION_KEY);
   }, []);
 
   const applySession = useCallback((data: { user: AuthUser; token: string }) => {
@@ -133,6 +115,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     localStorage.removeItem(LEGACY_STORAGE_KEY_TOKEN);
     localStorage.removeItem(LEGACY_STORAGE_KEY_REFRESH);
+    localStorage.removeItem(LEGACY_MANAGED_SESSION_KEY);
 
     const storedUser = localStorage.getItem(STORAGE_KEY_USER);
     if (storedUser) {
@@ -146,100 +129,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // refreshUser is memoized with stable deps, so this still runs exactly once.
     refreshUser().finally(() => setIsLoading(false));
   }, [refreshUser]);
-
-  const login = async (email: string, password: string) => {
-    const response = await fetchWithTimeout(apiUrl('/auth/login'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password })
-    });
-
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.error || 'Login failed');
-    }
-
-    applySession(data);
-  };
-
-  const register = async (email: string, password: string): Promise<{ requiresEmailVerification?: boolean; devVerificationToken?: string; email?: string } | void> => {
-    const response = await fetchWithTimeout(apiUrl('/auth/register'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password })
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Registration failed');
-    }
-
-    const data = await response.json();
-    if (data.requiresEmailVerification) return data;
-    applySession(data);
-  };
-
-  const verifyEmail = useCallback(async (verificationToken: string) => {
-    const response = await fetchWithTimeout(apiUrl('/auth/verify-email'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: verificationToken })
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Email verification failed');
-    }
-
-    applySession(await response.json());
-  }, [applySession]);
-
-  const requestPasswordReset = async (email: string) => {
-    const response = await fetchWithTimeout(apiUrl('/auth/request-password-reset'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email })
-    });
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Password reset request failed');
-    }
-    return await response.json();
-  };
-
-  const resetPassword = async (resetToken: string, password: string) => {
-    const response = await fetchWithTimeout(apiUrl('/auth/reset-password'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: resetToken, password })
-    });
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Password reset failed');
-    }
-  };
-
-  const changePassword = async (currentPassword: string, newPassword: string) => {
-    if (!token) throw new Error('Authentication required');
-    const response = await fetchWithTimeout(apiUrl('/auth/change-password'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify({ currentPassword, newPassword })
-    });
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Password change failed');
-    }
-  };
 
   const loginWithWallet = async (wallet: string, signatureMessage: string, signature: string) => {
     const response = await fetchWithTimeout(apiUrl('/auth/wallet-login'), {
@@ -257,48 +146,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     applySession(await response.json());
   };
 
-  const linkWallet = async (wallet: string, signatureMessage: string, signature: string) => {
-    if (!token) throw new Error('Authentication required to link wallet');
-
-    const response = await fetchWithTimeout(apiUrl('/auth/link-wallet'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify({ wallet, signatureMessage, signature })
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Wallet linking failed');
-    }
-
-    const data = await response.json();
-    rememberUser(user ? { ...user, ...data } : data);
-  };
-
-  const unlinkWallet = async () => {
-    if (!token) throw new Error('Authentication required to unlink wallet');
-
-    const response = await fetchWithTimeout(apiUrl('/auth/unlink-wallet'), {
-      method: 'DELETE',
-      credentials: 'include',
-      headers: {
-        Authorization: `Bearer ${token}`
-      }
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Wallet unlink failed');
-    }
-
-    const data = await response.json();
-    rememberUser(user ? { ...user, ...data } : data);
-  };
-
   const logout = () => {
     fetchWithTimeout(apiUrl('/auth/logout'), {
       method: 'POST',
@@ -312,16 +159,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         token,
-        login,
-        register,
-        verifyEmail,
-        requestPasswordReset,
-        resetPassword,
-        changePassword,
         loginWithWallet,
         logout,
-        linkWallet,
-        unlinkWallet,
         refreshUser,
         isAuthenticated: !!user && !!token,
         isAdmin: user?.role === 'admin',

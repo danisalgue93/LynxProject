@@ -1,5 +1,7 @@
 # Auditoría exhaustiva pre-producción — LynxProject
 
+> **Histórico (2026-07-20).** Auditoría vigente: [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md).
+
 **Fecha:** 2026-07-20
 **Alcance:** todo el repo — programa Anchor/Solana (`cripto/`), backend Node/TS
 (`backend/`), frontend React/Vite (`frontend/`), panel admin Next.js

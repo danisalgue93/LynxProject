@@ -38,24 +38,21 @@ REQUIRED_VARS=(
   "CORS_ORIGIN"
   "ADMIN_WALLETS"
   "ADMIN_API_TOKEN"
-  "TREASURY_WALLET"
-  "TREASURY_SECRET_KEY"
-  "MANAGED_WALLET_SEED"
   "APP_URL"
-  "VITE_MAGIC_PUBLISHABLE_KEY"
+  "SOLANA_RPC_URL"
+  "PROGRAM_ID"
+  "LYNX_MINT"
+  "RESEND_API_KEY"
+  "EMAIL_FROM"
+  "ALERT_EMAILS"
   "VITE_MOONPAY_API_KEY"
   "MOONPAY_SECRET_KEY"
 )
 
 # ── Recommended but optional variables ──────────────────────────────────────────
 OPTIONAL_VARS=(
-  "RESEND_API_KEY"
-  "EMAIL_FROM"
   "SENTRY_DSN"
   "VITE_SENTRY_DSN"
-  "SOLANA_RPC_URL"
-  "PROGRAM_ID"
-  "LYNX_MINT"
 )
 
 errors=0
@@ -131,6 +128,18 @@ if [[ "$APP_URL" != "https://"* ]] && [[ "$APP_URL" != "http://localhost"* ]]; t
 else
   echo -e "  ${GREEN}✓${NC} APP_URL format is valid"
 fi
+
+# Secret files mounted by docker-compose (gitignored): the keeper key and each
+# admin wallet's password hash + TOTP secret. Without them the keeper does not
+# pay out and «Administración» cannot be unlocked.
+for f in secrets/keeper_keypair secrets/admin.env; do
+  if [ -s "$f" ]; then
+    echo -e "  ${GREEN}✓${NC} $f present"
+  else
+    echo -e "  ${RED}✗${NC} $f missing or empty"
+    ((errors++))
+  fi
+done
 
 # Check admin count (at least 2 for production)
 ADMIN_COUNT=$(echo "$ADMIN_WALLETS" | tr ',' '\n' | grep -c .)

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="/mnt/c/Users/danisalgue/Desktop/LynxProject"
+# The repo root, wherever it lives (it moved from the Desktop to Z:\LynxProject).
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 export PROGRAM_ID="${PROGRAM_ID:-CiKuW8r71WnTLkGAKvFyYhtV2UhuJ4j8swDPDc8PEXvu}"
 export VITE_API_URL="${VITE_API_URL:-http://localhost:4000}"

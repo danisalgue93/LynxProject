@@ -29,12 +29,15 @@ fn fee_bps_sum_to_event_protocol_fee() {
     );
 }
 
+// 10% participants + 10% treasury + 60% order book = 80% of the tier formula;
+// the other 20% is never minted (decision 2026-12-14).
 #[test]
-fn lynx_mint_split_adds_to_full_amount() {
+fn lynx_mint_split_adds_to_the_emitted_share() {
     assert_eq!(
         LYNX_PARTICIPANT_BPS + LYNX_TREASURY_BPS + LYNX_INITIAL_SALE_BPS,
-        BPS_DENOMINATOR
+        LYNX_EMITTED_BPS
     );
+    assert_eq!(LYNX_EMITTED_BPS, 8_000);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 {
   "common": {
     "search": "Search markets...",
-    "connectWallet": "Connect Wallet",
+    "connectWallet": "Connect your wallet (Phantom or Solflare) to do this.",
     "logIn": "Log In",
     "signUp": "Sign Up",
     "authModalTitle": "Connect Your Wallet",
@@ -26,7 +26,8 @@
     "emptyPortfolioTitle": "Empty Portfolio",
     "emptyPortfolioDescription": "Log in to see your portfolio and your positions in markets.",
     "signUpLogin": "Sign Up / Log In",
-    "processingEllipsis": "Processing..."
+    "processingEllipsis": "Processing...",
+    "notOnChain": "This item is not on the blockchain, so it cannot be used. Refresh the page and try again."
   },
   "auth": {
     "resetEmailSent": "Password reset instructions sent.",
@@ -66,7 +67,9 @@
     "loginRequiredTitle": "Sign in required",
     "passwordsMismatch": "New passwords do not match",
     "thisAction": "continue",
-    "walletAccount": "Wallet account"
+    "walletAccount": "Wallet account",
+    "walletOnlySubtitle": "Connect your Solana wallet (Phantom or Solflare) and sign a message to prove it is yours. Signing does not move any funds.",
+    "noWalletHint": "No wallet yet? Install Phantom (phantom.app), create a wallet and come back. You can buy SOL by card from your portfolio."
   },
   "status": {
     "OPEN": "OPEN",
@@ -211,7 +214,7 @@
     "claiming": "Claiming...",
     "claimPayout": "Claim Payout",
     "marketResolvedWon": "Market resolved - {{result}} won",
-    "userEmissionShare": "30% User Emission Share"
+    "userEmissionShare": "10% User Emission Share"
   },
   "marketCard": {
     "special": "Special",
@@ -221,7 +224,7 @@
     "liquidity": "Liquidity",
     "price": "Price",
     "estReward": "Est. Reward",
-    "lynxEmission": "+ 30% USER EMISSION",
+    "lynxEmission": "+ 10% USER EMISSION",
     "lynxBurn": "15% LYNX BURN",
     "yes": "YES",
     "no": "NO",
@@ -239,7 +242,7 @@
     "endingSoon": "Ending Soon",
     "newest": "Newest",
     "noActiveMarkets": "No Active Markets",
-    "noMarketsDesc": "Connect wallet to load contracts or deploy initial data.",
+    "noMarketsDesc": "There are no open markets right now. Check back soon: new markets will appear here.",
     "createMarket": "Create market",
     "category": "Category",
     "sortBy": "Sort by",
@@ -279,7 +282,7 @@
     "step2Title": "Protocol Fees",
     "step2Content": "A 10% fee is applied to the event volume: 5% to LYNX stakers and 5% to the treasury. It is the only fee in the system and applies equally to events, 1v1 duels and 1v1vP duels.",
     "step3Title": "LYNX Emission",
-    "step3Content": "Base emission is 1 LYNX per 1 SOL wagered in resolved SOL events, but the rate steps down as LYNX circulating supply grows (100% at launch, down to 2.5%). Of the LYNX emitted: 30% to users, 10% to treasury, 60% to the order book.",
+    "step3Content": "Base emission is 1 LYNX per 1 SOL wagered in resolved SOL events, but the rate steps down as LYNX circulating supply grows (100% at launch, down to 2.5%). Of that formula: 10% is minted to users, 10% to treasury and 60% to the order book; the remaining 20% is not minted.",
     "step4Title": "Initial & Secondary Market",
     "step4Content": "60% of emitted LYNX is sold via Order Book. Price is 100% defined by free market supply and demand.",
     "step5Title": "Fees & Treasury",
@@ -427,7 +430,8 @@
     "optB": "OPT B",
     "myOpenOrders": "My Open Orders",
     "cancelSuccess": "Order cancelled successfully.",
-    "depositSol": "Deposit SOL"
+    "depositSol": "Deposit SOL",
+    "sellFromReserve": "Sell from the order-book reserve (60% of emission)"
   },
   "portfolio": {
     "invalidSolAmount": "Enter a valid SOL amount.",
@@ -503,7 +507,8 @@
     "unstakeLynx": "Unstake LYNX",
     "stakeTabLabel": "Stake",
     "unstakeTabLabel": "Unstake",
-    "connectedViaEmail": "Connected via email"
+    "connectedViaEmail": "Connected via email",
+    "selfCustodyNote": "Your SOL and LYNX always stay in your own wallet. LYNX never holds your funds: every bet, duel and order is signed by you and lives on the blockchain."
   },
   "governance": {
     "needStakeToVote": "To vote you need LYNX staked before the proposal was created.",
@@ -602,7 +607,10 @@
     "tooManyRequests": "Too many attempts in a row. Wait a few minutes and try again.",
     "solanaUnreachable": "Cannot reach the Solana network right now. Try again in a few minutes.",
     "solanaBusy": "The Solana network is busy right now. Try again in a minute.",
-    "serverUnreachable": "Cannot reach the LYNX server. Check your connection and try again."
+    "serverUnreachable": "Cannot reach the LYNX server. Check your connection and try again.",
+    "userLimit": "This would go over the maximum a single wallet can have in one bet or duel.",
+    "marketLimit": "This market has reached its maximum pool. Try a smaller amount.",
+    "tvlLimit": "The platform has reached its maximum amount at stake. Try again later or with a smaller amount."
   },
   "admin": {
     "badge": "Administration",
@@ -665,8 +673,33 @@
       "noFunds": "This wallet does not have enough SOL to pay the network fee.",
       "raced": "Another proposal was created at the same moment. Refresh and try again.",
       "unknown": "Something went wrong. Refresh and try again.",
-      "mismatch": "What the page shows does not match the blockchain, so nothing was signed. Refresh; if it happens again, report it."
+      "mismatch": "What the page shows does not match the blockchain, so nothing was signed. Refresh; if it happens again, report it.",
+      "timelock": "The one-hour waiting time after both signatures has not passed yet.",
+      "invalidLimits": "Every limit must be greater than zero."
     },
-    "fullyApproved": "Approved by both wallets: {{result}}. It is being resolved and paid out automatically…"
+    "fullyApproved": "Approved by both wallets: {{result}}. It is being resolved and paid out automatically…",
+    "limits": {
+      "title": "Exposure limits",
+      "subtitle": "Maximum per wallet in one bet or duel, per market and in total. Enforced by the program on every bet and duel.",
+      "perUser": "Per wallet (bet or duel)",
+      "perMarket": "Per market",
+      "total": "Total at stake",
+      "atStakeNow": "At stake now",
+      "missingYouCreate": "There are no limits on the blockchain yet: until they are created nobody can bet or enter duels. Create them below.",
+      "missingOther": "There are no limits on the blockchain yet: until they are created nobody can bet or enter duels. Only the protocol admin wallet ({{wallet}}) can create them.",
+      "propose": "Propose new limits",
+      "create": "Create limits",
+      "created": "Limits created. From now on every bet and duel respects them.",
+      "proposed": "Proposal sent. The other wallet now has to approve it.",
+      "proposalValues": "{{user}} per wallet · {{market}} per market · {{total}} in total",
+      "proposedBy": "Proposed by {{wallet}}.",
+      "ready": "Approved by both wallets: it can be applied now (the server also applies it on its own).",
+      "waitingDelay": "Approved by both wallets. It can be applied from {{date}}.",
+      "waitingApproval": "Waiting for the other wallet to approve it.",
+      "approve": "Approve",
+      "approved": "Approved. The new limits apply one hour from now.",
+      "apply": "Apply now",
+      "applied": "New limits applied."
+    }
   }
 }

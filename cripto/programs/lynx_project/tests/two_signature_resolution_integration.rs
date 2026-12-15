@@ -18,6 +18,7 @@ use lynx_project::state::{
     MarketVault, Multisig, Outcome, ProtocolConfig, RewardsVault,
 };
 use solana_program_test::{BanksClientError, ProgramTest, ProgramTestContext};
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account,
     clock::Clock,
@@ -26,18 +27,26 @@ use solana_sdk::{
     pubkey::Pubkey,
     rent::Rent,
     signature::{Keypair, Signer},
-    system_program,
     transaction::{Transaction, TransactionError},
 };
 use std::str::FromStr;
 
 fn pid() -> Pubkey { Pubkey::from_str("CiKuW8r71WnTLkGAKvFyYhtV2UhuJ4j8swDPDc8PEXvu").unwrap() }
+
+/// Límites de exposición sin tope (los casos de límites tienen su propia prueba).
+fn risk_limits_state(config: Pubkey) -> (Pubkey, lynx_project::state::RiskLimits) {
+    let (pda, bump) = Pubkey::find_program_address(&[b"risk_limits", config.as_ref()], &pid());
+    (pda, lynx_project::state::RiskLimits {
+        config, max_user_lamports: u64::MAX, max_market_lamports: u64::MAX, max_tvl_lamports: u64::MAX,
+        tvl_lamports: 0, bump,
+    })
+}
 fn bytes<T: AccountSerialize>(s: &T) -> Vec<u8> { let mut d = Vec::new(); s.try_serialize(&mut d).unwrap(); d }
 fn racct(data: Vec<u8>, extra: u64) -> Account {
     Account { lamports: Rent::default().minimum_balance(data.len()) + extra, data, owner: pid(), executable: false, rent_epoch: 0 }
 }
 fn wallet(lamports: u64) -> Account {
-    Account { lamports, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }
+    Account { lamports, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }
 }
 
 // Hora de resolución del mercado. Su oracle_deadline es una hora después: la
@@ -108,6 +117,8 @@ async fn setup(now: i64) -> Setup {
     pt.add_account(market, racct(bytes(&market_state), 0));
     pt.add_account(vault, racct(bytes(&MarketVault { market, bump: vb }), YES_LAMPORTS + NO_LAMPORTS));
     pt.add_account(rewards_vault, racct(bytes(&RewardsVault { bump: rvb }), 0));
+    let (rl_pda, rl) = risk_limits_state(config);
+    pt.add_account(rl_pda, racct(bytes(&rl), 0));
     pt.add_account(treasury, wallet(LAMPORTS_PER_SOL));
     pt.add_account(a.pubkey(), wallet(LAMPORTS_PER_SOL));
     pt.add_account(b.pubkey(), wallet(LAMPORTS_PER_SOL));
@@ -160,7 +171,7 @@ async fn propose(s: &mut Setup, proposer: &Keypair, action: GovernanceAction) ->
         program_id: pid(),
         accounts: lynx_project::accounts::ProposeAction {
             config: s.config, multisig: s.multisig, proposal, proposer: proposer.pubkey(),
-            system_program: system_program::id(),
+            system_program: system_program::ID,
         }.to_account_metas(None),
         data: lynx_project::instruction::ProposeAction { action }.data(),
     };
@@ -189,6 +200,7 @@ fn execute_ix(s: &Setup, proposal: Pubkey) -> Instruction {
         accounts: lynx_project::accounts::ExecuteResolveMarketAdmin {
             config: s.config, multisig: s.multisig, proposal, supply_twap: s.twap, market: s.market,
             vault: s.vault, rewards_vault: s.rewards_vault, treasury: s.treasury,
+            risk_limits: risk_limits_state(s.config).0,
         }.to_account_metas(None),
         data: lynx_project::instruction::ExecuteResolveMarketAdmin {}.data(),
     }

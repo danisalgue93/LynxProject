@@ -4,10 +4,8 @@ import { eventBus } from '../lib/eventBus';
 import { useState, useCallback, useRef } from 'react';
 import { Market, Duel, Proposal, Portfolio, Position, DaoStats } from '../types';
 import { useWallet, useConnection } from '@solana/wallet-adapter-react';
-import { PublicKey, type Connection } from '@solana/web3.js';
+import { PublicKey } from '@solana/web3.js';
 import { apiFetch } from '../lib/api';
-import { getManagedWalletAddress, useManagedAuthSession } from '../lib/auth';
-import { useSolanaTransaction } from './useSolanaTransaction';
 import {
   buildCreateMarketTx,
   buildBuyPositionSolTx,
@@ -75,22 +73,6 @@ function toOnChainOutcome(position: string): OnChainOutcome {
   if (position === 'NO' || position === 'B') return 'No';
   if (position === 'DRAW') return 'Draw';
   throw new Error(`Posicion "${position}" no soportada on-chain.`);
-}
-
-// Poll until a signature reaches 'finalized' (rooted, reorg-safe). The backend
-// credits deposits only against a finalized tx, so the client waits for that
-// state before registering rather than letting the POST fail and retry. Bounded
-// so a stuck/dropped tx surfaces an error instead of hanging forever.
-async function waitForFinalized(connection: Connection, signature: string, timeoutMs = 90_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const { value } = await connection.getSignatureStatuses([signature]);
-    const status = value[0];
-    if (status?.err) throw new Error('On-chain transaction failed before finalization.');
-    if (status?.confirmationStatus === 'finalized') return;
-    await new Promise((r) => setTimeout(r, 2_000));
-  }
-  throw new Error('Timed out waiting for the deposit transaction to finalize. It may still finalize — check your balance shortly.');
 }
 
 // Shape returned by GET /api/onchain/dao-proposals (see backend chain.ts
@@ -238,25 +220,20 @@ function useOpTracker() {
 export function useProgram() {
   const { isLoading, startOp, endOp } = useOpTracker();
   const [error, setError] = useState<string | null>(null);
-  const { publicKey, signMessage, sendTransaction } = useWallet();
+  const { publicKey, sendTransaction } = useWallet();
   const { connection } = useConnection();
-  const managedSession = useManagedAuthSession();
-  const { sendSolTransfer } = useSolanaTransaction();
-  const wallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession) || '';
+  // Only the connected wallet: since 2026-12-14 there are no email accounts
+  // and LYNX never holds funds, so every action is signed on-chain by it.
+  const wallet = publicKey?.toBase58() || '';
 
   const requireWallet = useCallback(() => {
     if (!wallet) {
-      throw new Error('Connect or create an account before using this action.');
+      throw new Error(tr('common.connectWallet', 'Connect your wallet (Phantom or Solflare) to do this.'));
     }
     return wallet;
   }, [wallet]);
 
   // Firma y envia una transaccion ya construida con la wallet conectada.
-  // Requiere una wallet EXTERNA de verdad (Phantom, Solflare, etc.): las
-  // cuentas gestionadas por email ('MAGIC:...') no pueden firmar
-  // transacciones on-chain arbitrarias, solo mensajes off-chain para el
-  // login. Para esas cuentas, las acciones on-chain deben ofrecer conectar
-  // una wallet externa primero.
   const signAndSendOnChain = useCallback(
     async (tx: import('@solana/web3.js').Transaction): Promise<string> => {
       if (!publicKey || !sendTransaction) {
@@ -275,57 +252,6 @@ export function useProgram() {
     },
     [publicKey, sendTransaction, connection]
   );
-
-  const signAction = useCallback(async (action: string, payload: Record<string, unknown>) => {
-    if (!publicKey || !signMessage) {
-      throw new Error('Connect a Solana wallet to sign this action.');
-    }
-    const signatureMessage = JSON.stringify({
-      app: 'LYNX',
-      action,
-      wallet: publicKey.toBase58(),
-      payload,
-      issuedAt: new Date().toISOString()
-    });
-    const bytes = await signMessage(new TextEncoder().encode(signatureMessage));
-    let binary = '';
-    bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
-    return {
-      signature: window.btoa(binary),
-      signatureMessage,
-      signer: publicKey.toBase58()
-    };
-  }, [publicKey, signMessage]);
-
-  const approveWallet = useCallback(async () => {
-    const currentWallet = requireWallet();
-    const signed = await signAction('APPROVE_INTERNAL_LEDGER', { wallet: currentWallet });
-    return await apiFetch('/api/ledger/approve', {
-      method: 'POST',
-      body: JSON.stringify({
-        wallet: currentWallet,
-        externalWallet: publicKey?.toBase58(),
-        ...signed
-      }),
-    });
-  }, [publicKey, requireWallet, signAction]);
-
-  const ensureApproved = useCallback(async () => {
-    const currentWallet = requireWallet();
-    const portfolio = await apiFetch<Portfolio>(`/api/portfolio?wallet=${encodeURIComponent(currentWallet)}`);
-    // Managed wallets (created for email accounts) are approved server-side
-    const isManaged = currentWallet.startsWith('MAGIC:');
-    if (!portfolio.approvedAt) {
-      if (isManaged) {
-        // If a managed wallet was not approved, surface a friendly error so
-        // the user can re-check email verification or contact support.
-        throw new Error('Account not approved yet. Verify your email or contact support.');
-      } else {
-        await approveWallet();
-      }
-    }
-    return currentWallet;
-  }, [approveWallet, requireWallet]);
 
   // Fetch markets from the backend indexer.
   //
@@ -351,11 +277,9 @@ export function useProgram() {
     }
   }, [startOp, endOp]);
 
-  // Compra a mercado o crea una orden limite. Si `market.onChainMarket` esta
-  // presente, esto firma y envia una transaccion real contra el programa
-  // Anchor con la wallet del usuario (ver ../lib/lynxProgram.ts) — el dinero
-  // nunca pasa por el backend. Si no (mercado legacy sin respaldo on-chain),
-  // cae al flujo off-chain custodial anterior.
+  // Compra a mercado o crea una orden limite: firma y envia una transaccion real
+  // contra el programa Anchor con la wallet del usuario (ver
+  // ../lib/lynxProgram.ts) — el dinero nunca pasa por el backend.
   const executeTrade = useCallback(async (
     market: Market | string,
     amount: number,
@@ -417,20 +341,20 @@ export function useProgram() {
         return { signature, onChain: true };
       }
 
-      // Fallback legacy: mercado sin respaldo on-chain (transicion).
-      const currentWallet = await ensureApproved();
-      const marketId = typeof market === 'string' ? market : market.id;
-      return await apiFetch(`/api/markets/${marketId}/trades`, {
-        method: 'POST',
-        body: JSON.stringify({ wallet: currentWallet, amount, position, tradeType, limitPrice }),
-      });
+      throw new Error(tr('common.notOnChain', 'This item is not on the blockchain, so it cannot be used. Refresh the page and try again.'));
     } finally {
       endOp(opId);
     }
-  }, [ensureApproved, publicKey, connection, signAndSendOnChain, startOp, endOp]);
+  }, [publicKey, connection, signAndSendOnChain, startOp, endOp]);
 
   // Coloca una orden en el libro LYNX/SOL on-chain (ver ../lib/lynxProgram.ts).
-  const executeLynxOrder = useCallback(async (side: 'BUY' | 'SELL', amount: number, price?: number, tradeType: 'limit' | 'market' = 'limit') => {
+  const executeLynxOrder = useCallback(async (
+    side: 'BUY' | 'SELL',
+    amount: number,
+    price?: number,
+    tradeType: 'limit' | 'market' = 'limit',
+    opts: { fromInitialSale?: boolean } = {},
+  ) => {
     const opId = `executeLynxOrder-${Date.now()}`;
     startOp(opId);
     try {
@@ -449,7 +373,10 @@ export function useProgram() {
         const signature = await signAndSendOnChain(tx);
         return { signature, onChain: true };
       }
-      const { tx } = await buildPlaceSpotOrderSellTx({ connection, owner: publicKey, amountLynx: amount, priceSolPerLynx: price, expiresTs });
+      const { tx } = await buildPlaceSpotOrderSellTx({
+        connection, owner: publicKey, amountLynx: amount, priceSolPerLynx: price, expiresTs,
+        fromInitialSale: opts.fromInitialSale,
+      });
       const signature = await signAndSendOnChain(tx);
       return { signature, onChain: true };
     } finally {
@@ -471,19 +398,13 @@ export function useProgram() {
     const opId = `fetchDuels-${Date.now()}`;
     startOp(opId);
     try {
-      // On-chain-is-truth: read the indexed Duel accounts; fall back to legacy
-      // only if the index cannot be reached (an empty list is a real answer).
+      // On-chain-is-truth: read the indexed Duel accounts.
       const params = new URLSearchParams();
       if (options.wallet) params.set('wallet', options.wallet);
       if (options.completed) params.set('completed', '1');
       const query = params.toString();
-      try {
-        const res = await apiFetch<{ data: OnChainDuelDto[] }>(`/api/onchain/duels${query ? `?${query}` : ''}`);
-        if (Array.isArray(res?.data)) return res.data.map(mapOnChainDuel);
-      } catch { /* on-chain index unavailable — fall through to legacy */ }
-      if (options.completed) return [];
-      const response = await apiFetch<{ data: Duel[]; total: number; limit: number; offset: number }>('/api/duels?limit=200');
-      return response.data;
+      const res = await apiFetch<{ data: OnChainDuelDto[] }>(`/api/onchain/duels${query ? `?${query}` : ''}`);
+      return Array.isArray(res?.data) ? res.data.map(mapOnChainDuel) : [];
     } catch (err) {
       console.error('Failed to fetch duels', err);
       return [];
@@ -493,8 +414,7 @@ export function useProgram() {
   }, [startOp, endOp]);
 
   // On-chain duels are SOL-only (the DuelVault holds lamports) and need an
-  // on-chain parent Market + a connected wallet. Otherwise falls back to the
-  // legacy off-chain duel.
+  // on-chain parent Market + a connected wallet.
   const createDuel = useCallback(async (duelParams: CreateDuelParams) => {
     const opId = `createDuel-${Date.now()}`;
     startOp(opId);
@@ -514,21 +434,18 @@ export function useProgram() {
         notifyDuelChange('duel:created');
         return { signature, onChain: true as const };
       }
-      const currentWallet = await ensureApproved();
-      return await apiFetch('/api/duels', {
-        method: 'POST',
-        body: JSON.stringify({ wallet: currentWallet, ...duelParams }),
-      });
+      if (!publicKey) throw new Error(tr('common.connectWallet', 'Connect your wallet (Phantom or Solflare) to do this.'));
+      throw new Error(tr('common.notOnChain', 'This item is not on the blockchain, so it cannot be used. Refresh the page and try again.'));
     } finally {
       endOp(opId);
     }
-  }, [publicKey, ensureApproved, signAndSendOnChain, startOp, endOp]);
+  }, [publicKey, signAndSendOnChain, startOp, endOp]);
 
   // Crea el mercado ON-CHAIN de verdad: el admin firma create_market con su
   // wallet externa, se espera confirmacion, y solo entonces se registra en el
   // backend con el pubkey de la cuenta Market + la firma de esa transaccion.
   // El backend verifica ambos contra el RPC (verifyOnChainMarketCreation) y
-  // rechaza cualquier mercado no-legacy sin un onChainMarket real. Antes esta
+  // rechaza cualquier mercado sin un onChainMarket real. Antes esta
   // funcion solo firmaba un mensaje off-chain y el POST fallaba siempre con 400.
   const createMarket = useCallback(async (marketParams: CreateMarketParams) => {
     const opId = `createMarket-${Date.now()}`;
@@ -576,14 +493,31 @@ export function useProgram() {
     }
   }, [publicKey, signAndSendOnChain, startOp, endOp]);
 
-  // Fetch user portfolio
+  // Saldos reales de la wallet, leídos de la cadena (el saldo interno del
+  // servidor se retiró el 2026-12-14): SOL y LYNX en la wallet y LYNX en
+  // staking. Las apuestas abiertas se leen con fetchPositions().
   const fetchPortfolio = useCallback(async (): Promise<Portfolio> => {
     const opId = `fetchPortfolio-${Date.now()}`;
     startOp(opId);
     setError(null);
     try {
-      const currentWallet = requireWallet();
-      return await apiFetch<Portfolio>(`/api/portfolio?wallet=${encodeURIComponent(currentWallet)}`);
+      if (!publicKey) {
+        return { solBalance: 0, lynxBalance: 0, holdings: [], history: [] };
+      }
+      const [lamports, lynxBalance, stake] = await Promise.all([
+        connection.getBalance(publicKey, 'confirmed'),
+        readLynxBalance(connection, publicKey),
+        readStakePosition(connection, publicKey),
+      ]);
+      return {
+        walletAddress: publicKey.toBase58(),
+        solBalance: lamports / 1_000_000_000,
+        lynxBalance,
+        stakedLynx: stake?.amount ?? 0,
+        holdings: [],
+        payments: [],
+        history: [],
+      };
     } catch (err) {
       setError(getErrorMessage(err) || 'Failed to fetch portfolio');
       return {
@@ -597,21 +531,16 @@ export function useProgram() {
     } finally {
       endOp(opId);
     }
-  }, [requireWallet, startOp, endOp]);
+  }, [publicKey, connection, startOp, endOp]);
 
   // Fetch DAO proposals
-  // On-chain-is-truth: read the indexed DaoProposal accounts. Falls back to the
-  // legacy off-chain list only if the on-chain index is unavailable or empty
-  // (transition period, see LAUNCH_DECISIONS.md phase 5 / audit M-N2).
+  // On-chain-is-truth: read the indexed DaoProposal accounts.
   const fetchProposals = useCallback(async (): Promise<Proposal[]> => {
     const opId = `fetchProposals-${Date.now()}`;
     startOp(opId);
     try {
-      try {
-        const res = await apiFetch<{ data: OnChainDaoProposalDto[] }>('/api/onchain/dao-proposals');
-        if (res?.data?.length) return res.data.map(mapOnChainProposal);
-      } catch { /* on-chain index unavailable — fall through to legacy */ }
-      return await apiFetch<Proposal[]>('/api/proposals');
+      const res = await apiFetch<{ data: OnChainDaoProposalDto[] }>('/api/onchain/dao-proposals');
+      return Array.isArray(res?.data) ? res.data.map(mapOnChainProposal) : [];
     } catch (err) {
       setError(getErrorMessage(err) || 'Failed to fetch proposals');
       return [];
@@ -621,22 +550,16 @@ export function useProgram() {
   }, [startOp, endOp]);
 
   // Creating a DAO proposal is ADMIN-ONLY on-chain (the program enforces
-  // config.admin) and requires an external wallet to sign. Legacy off-chain path
-  // kept only for managed (email) accounts without a signing wallet.
+  // config.admin) and requires the admin's wallet to sign.
   const createProposal = useCallback(async (input: { title: string; description?: string; category?: string; author?: string; durationSeconds?: number }) => {
     const opId = `createProposal-${Date.now()}`;
     startOp(opId);
     try {
-      if (publicKey) {
-        const durationSeconds = input.durationSeconds ?? 7 * 24 * 60 * 60; // 7d default
-        const { tx } = buildCreateDaoProposalTx({ admin: publicKey, title: input.title, durationSeconds });
-        const signature = await signAndSendOnChain(tx);
-        return { signature, onChain: true as const };
-      }
-      return await apiFetch('/api/proposals', {
-        method: 'POST',
-        body: JSON.stringify(input)
-      });
+      if (!publicKey) throw new Error(tr('common.connectWallet', 'Connect your wallet (Phantom or Solflare) to do this.'));
+      const durationSeconds = input.durationSeconds ?? 7 * 24 * 60 * 60; // 7d default
+      const { tx } = buildCreateDaoProposalTx({ admin: publicKey, title: input.title, durationSeconds });
+      const signature = await signAndSendOnChain(tx);
+      return { signature, onChain: true as const };
     } catch (err) {
       setError(getErrorMessage(err) || 'Failed to create proposal');
       throw err;
@@ -661,8 +584,7 @@ export function useProgram() {
 
   // On-chain stake-weighted vote when a wallet is connected: the program pins the
   // weight to the voter's StakePosition and blocks double-voting via the DaoVote
-  // PDA. On-chain proposal ids are numeric; a non-numeric id is a legacy off-chain
-  // proposal and routes to the old path.
+  // PDA. On-chain proposal ids are numeric.
   const castVote = useCallback(async (proposalId: string, voteType: 'yes' | 'no') => {
     const opId = `castVote-${Date.now()}`;
     startOp(opId);
@@ -683,15 +605,12 @@ export function useProgram() {
         const signature = await signAndSendOnChain(tx);
         return { signature, onChain: true as const };
       }
-      const currentWallet = await ensureApproved();
-      return await apiFetch(`/api/proposals/${proposalId}/vote`, {
-        method: 'POST',
-        body: JSON.stringify({ wallet: currentWallet, voteType }),
-      });
+      if (!publicKey) throw new Error(tr('common.connectWallet', 'Connect your wallet (Phantom or Solflare) to do this.'));
+      throw new Error(tr('common.notOnChain', 'This item is not on the blockchain, so it cannot be used. Refresh the page and try again.'));
     } finally {
       endOp(opId);
     }
-  }, [publicKey, connection, ensureApproved, signAndSendOnChain, startOp, endOp]);
+  }, [publicKey, connection, signAndSendOnChain, startOp, endOp]);
 
   // Staking is on-chain (phase 5): stake/unstake/claim build and sign real Anchor
   // transactions against the user's own LYNX, and the staked balance / pending
@@ -749,9 +668,8 @@ export function useProgram() {
     return readLynxBalance(connection, publicKey);
   }, [publicKey, connection]);
 
-  // Accept a duel. Pass the full Duel object (with onChainDuel/onChainMarket) to
-  // stake the matching SOL on-chain via accept_duel; a bare id string keeps the
-  // legacy off-chain path (backward compatible for callers not yet updated).
+  // Accept a duel: stakes the matching SOL on-chain via accept_duel. Needs the
+  // full Duel object (with onChainDuel/onChainMarket).
   const acceptDuel = useCallback(async (duel: Duel | string, position?: string) => {
     const opId = `acceptDuel-${Date.now()}`;
     startOp(opId);
@@ -784,19 +702,14 @@ export function useProgram() {
         notifyDuelChange('duel:accepted');
         return { signature, onChain: true as const };
       }
-      const duelId = typeof duel === 'string' ? duel : duel.id;
-      const currentWallet = await ensureApproved();
-      return await apiFetch(`/api/duels/${duelId}/accept`, {
-        method: 'POST',
-        body: JSON.stringify({ wallet: currentWallet, side: position }),
-      });
+      throw new Error(tr('common.notOnChain', 'This item is not on the blockchain, so it cannot be used. Refresh the page and try again.'));
     } finally {
       endOp(opId);
     }
-  }, [publicKey, ensureApproved, signAndSendOnChain, startOp, endOp]);
+  }, [publicKey, signAndSendOnChain, startOp, endOp]);
 
-  // Cancel an unaccepted duel and reclaim the creator's SOL. On-chain via
-  // cancel_duel when the Duel object carries onChainDuel; legacy otherwise.
+  // Cancel an unaccepted duel and reclaim the creator's SOL, on-chain via
+  // cancel_duel.
   const cancelDuel = useCallback(async (duel: Duel | string) => {
     const opId = `cancelDuel-${Date.now()}`;
     startOp(opId);
@@ -807,70 +720,16 @@ export function useProgram() {
         notifyDuelChange('duel:updated');
         return { signature, onChain: true as const };
       }
-      const duelId = typeof duel === 'string' ? duel : duel.id;
-      const currentWallet = await ensureApproved();
-      return await apiFetch(`/api/duels/${duelId}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ wallet: currentWallet }),
-      });
+      if (!publicKey) throw new Error(tr('common.connectWallet', 'Connect your wallet (Phantom or Solflare) to do this.'));
+      throw new Error(tr('common.notOnChain', 'This item is not on the blockchain, so it cannot be used. Refresh the page and try again.'));
     } finally {
       endOp(opId);
     }
-  }, [publicKey, ensureApproved, signAndSendOnChain, startOp, endOp]);
+  }, [publicKey, signAndSendOnChain, startOp, endOp]);
 
 
-  const depositSol = useCallback(async (amount: number, onChainSignature?: string) => {
-    const opId = `depositSol-${Date.now()}`;
-    startOp(opId);
-    try {
-      const currentWallet = await ensureApproved();
-      // If no signature was supplied by the caller and this is an external wallet,
-      // execute the real on-chain SOL transfer first and obtain the confirmed signature.
-      let signature = onChainSignature;
-      if (!signature && publicKey) {
-        signature = await sendSolTransfer(amount);
-      }
-      // The backend credits the deposit only against a FINALIZED tx (guards against
-      // a reorg reverting a deposit we already credited). sendSolTransfer confirms at
-      // 'confirmed', so wait for finalization here before registering, otherwise the
-      // POST would fail with "not yet finalized" and force a manual retry.
-      if (signature) {
-        await waitForFinalized(connection, signature);
-      }
-      const result = await apiFetch<{ portfolio: Portfolio }>('/api/ledger/deposit', {
-        method: 'POST',
-        body: JSON.stringify({
-          wallet: currentWallet,
-          currency: 'SOL',
-          amount,
-          provider: 'EXTERNAL_WALLET',
-          signature,
-        }),
-      });
-      return result.portfolio;
-    } finally {
-      endOp(opId);
-    }
-  }, [ensureApproved, publicKey, connection, sendSolTransfer, startOp, endOp]);
-
-  const withdrawSol = useCallback(async (amount: number) => {
-    const opId = `withdrawSol-${Date.now()}`;
-    startOp(opId);
-    try {
-      const currentWallet = await ensureApproved();
-      const result = await apiFetch<{ portfolio: Portfolio }>('/api/ledger/withdraw', {
-        method: 'POST',
-        body: JSON.stringify({ wallet: currentWallet, currency: 'SOL', amount }),
-      });
-      return result.portfolio;
-    } finally {
-      endOp(opId);
-    }
-  }, [ensureApproved, startOp, endOp]);
-
-  // `pos` es el objeto devuelto por fetchPositions(). Si trae onChainMarket,
-  // esto firma y envia claim_market_sol/claim_market_lynx directamente; si
-  // no, cae al endpoint legacy /api/positions/:id/claim.
+  // `pos` es el objeto devuelto por fetchPositions(): firma y envia
+  // claim_market_sol/claim_market_lynx directamente.
   const claimPosition = useCallback(async (pos: PositionEntry | string) => {
     const opId = `claimPosition-${Date.now()}`;
     startOp(opId);
@@ -891,21 +750,14 @@ export function useProgram() {
         return { payout: estimatedPayout ?? 0, currency: pos.currency ?? 'SOL', signature, onChain: true };
       }
 
-      const positionId = typeof pos === 'string' ? pos : pos?.id;
-      const currentWallet = await ensureApproved();
-      return await apiFetch<{ payout: number; currency: string; portfolio: Portfolio }>(
-        `/api/positions/${positionId}/claim`,
-        { method: 'POST', body: JSON.stringify({ wallet: currentWallet }) }
-      );
+      throw new Error(tr('common.notOnChain', 'This item is not on the blockchain, so it cannot be used. Refresh the page and try again.'));
     } finally {
       endOp(opId);
     }
-  }, [ensureApproved, publicKey, connection, signAndSendOnChain, startOp, endOp]);
+  }, [publicKey, connection, signAndSendOnChain, startOp, endOp]);
 
-  // Cancel an open order. `order` es el objeto devuelto por fetchOrderBook();
-  // si trae onChain=true esto firma y envia cancel_prediction_limit_order_*
-  // directamente. Las ordenes del par LYNX/SOL (off-chain por ahora) siguen
-  // el flujo legacy DELETE /api/orders/:id.
+  // Cancel an open order. `order` es el objeto devuelto por fetchOrderBook():
+  // firma y envia cancel_prediction_limit_order_* o cancel_spot_order_*.
   const cancelOrder = useCallback(async (order: OrderBookEntry | string) => {
     const opId = `cancelOrder-${Date.now()}`;
     startOp(opId);
@@ -935,16 +787,11 @@ export function useProgram() {
         return { cancelled: order.id, signature, onChain: true };
       }
 
-      const orderId = typeof order === 'string' ? order : order?.id;
-      const currentWallet = await ensureApproved();
-      return await apiFetch<{ cancelled: string; portfolio: Portfolio }>(
-        `/api/orders/${orderId}`,
-        { method: 'DELETE', body: JSON.stringify({ wallet: currentWallet }) }
-      );
+      throw new Error(tr('common.notOnChain', 'This item is not on the blockchain, so it cannot be used. Refresh the page and try again.'));
     } finally {
       endOp(opId);
     }
-  }, [ensureApproved, publicKey, connection, signAndSendOnChain, startOp, endOp]);
+  }, [publicKey, connection, signAndSendOnChain, startOp, endOp]);
 
   const fetchTransactions = useCallback(async () => {
     try {
@@ -973,7 +820,6 @@ export function useProgram() {
     fetchMarkets,
     executeTrade,
     executeLynxOrder,
-    approveWallet,
     fetchOrderBook,
     fetchDuels,
     createDuel,
@@ -989,8 +835,6 @@ export function useProgram() {
     stakeLynx,
     fetchTransactions,
     unstakeLynx,
-    depositSol,
-    withdrawSol,
     claimRewards,
     fetchStakeInfo,
     fetchLynxBalance,

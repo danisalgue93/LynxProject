@@ -112,23 +112,25 @@ Si existen 1.200.000 LYNX en circulación y se apuestan 100 SOL:
 
 📦 PASO 4 — DISTRIBUCIÓN DE LOS LYNX MINTEADOS
 
-Los LYNX generados mediante el sistema de emisión se distribuyen de la siguiente manera:
+Sobre la cantidad que da la fórmula del PASO 3 (SOL apostado × porcentaje del tramo), se emite:
 
-- 🟢 30% → usuarios
+- 🟢 10% → usuarios (todos los participantes del evento, en proporción a lo que apostaron)
 - 🔵 60% → order book
 - 🟡 10% → treasury
+- ⚪ 20% → no se emite
 
 Ejemplo:
 
-Si se mintean 100 LYNX:
+Si la fórmula da 100 LYNX:
 
-- 30 LYNX → usuarios
+- 10 LYNX → usuarios
 - 60 LYNX → order book
 - 10 LYNX → treasury
+- 20 LYNX → no se mintean
 
-Esta distribución es independiente del reparto del SOL del evento.
+Por qué el 10% para usuarios (decisión del 14/12/2026): con un 30%, apostar la misma cantidad a los dos lados de un mercado costaba solo el 10% de comisión y daba LYNX a unos 0,33 SOL cada uno, sin riesgo. Con un 10%, conseguir LYNX así cuesta 1 SOL, lo mismo que el precio de salida 1:1, y deja de compensar.
 
-El SOL del evento se reparte mediante el sistema 90/5/5, mientras que los LYNX minteados se distribuyen mediante el sistema 30/60/10.
+El SOL del evento se reparte mediante el sistema 90/5/5, mientras que los LYNX minteados se distribuyen mediante el sistema 10/60/10 (el 20% restante no se emite).
 
 Resolución y pago:
 
@@ -327,21 +329,9 @@ LYNX puede utilizarse dentro de este mecanismo para realizar los pagos correspon
 
 🔻 PASO 12 — CUANDO EL PROTOCOLO PIERDE UN 1v1vP
 
-Cuando el resultado del 1v1vP es desfavorable para el protocolo, el sistema sigue un orden de utilización de recursos:
+Cuando el resultado del 1v1vP es desfavorable para el protocolo, el LYNX que aporta el protocolo se MINTEA en el momento de liquidar el duelo («el protocolo chupa SOL y mintea gratis», decisión confirmada el 14/12/2026).
 
-Orden de pago:
-
-1. Treasury
-↓
-2. Order book
-↓
-3. Minteo de LYNX
-
-Esto significa que el protocolo intenta cubrir primero la obligación utilizando los recursos disponibles en el treasury.
-
-Si estos recursos no son suficientes, se utilizan los recursos disponibles asociados al order book.
-
-Finalmente, si todavía fuese necesario cubrir parte de la obligación, entra en funcionamiento el mecanismo de minteo correspondiente.
+Antes se había previsto un orden Treasury → Order book → Minteo. Se descartó porque el LYNX de la tesorería también sale de mintear (la diferencia económica es pequeña) y porque pagar desde el order book exigiría un precio de mercado dentro del programa, que sería manipulable.
 
 Reparto cuando gana un usuario:
 
@@ -406,9 +396,10 @@ Además, el SOL apostado sirve como referencia para calcular el minteo de LYNX m
 
 Los LYNX generados se distribuyen:
 
-- 30% → usuarios
+- 10% → usuarios
 - 60% → order book
 - 10% → treasury
+- 20% → no se emite
 
 El precio de LYNX se determina libremente mediante el mercado.
 
@@ -427,9 +418,7 @@ Si el protocolo gana:
 
 Si el protocolo pierde:
 
-«Treasury → Order Book → Minteo»
-
-siguiendo ese orden para cubrir la obligación correspondiente.
+«Mintea el LYNX que aporta» (ver PASO 12)
 
 ---
 
@@ -443,7 +432,7 @@ Genera rewards en SOL + treasury
 ↓
 Genera LYNX según el tramo de circulación
 ↓
-LYNX → 30% usuarios / 60% order book / 10% treasury
+LYNX → 10% usuarios / 60% order book / 10% treasury (20% no se emite)
 ↓
 LYNX puede negociarse en el mercado
 ↓
@@ -455,7 +444,7 @@ El protocolo también puede participar en 1v1vP
 ↓
 Si gana → 50% staking / 50% treasury
 ↓
-Si pierde → Treasury → Order Book → Minteo
+Si pierde → mintea el LYNX que aporta
 
 ---
 
@@ -473,9 +462,10 @@ pero posteriormente disminuye según el supply de LYNX en circulación.
 
 Distribución de LYNX
 
-«30% usuarios
+«10% usuarios
 60% order book
-10% treasury»
+10% treasury
+20% no se emite»
 
 Distribución del SOL de los eventos
 
@@ -502,9 +492,7 @@ Protocolo gana 1v1vP
 
 Protocolo pierde 1v1vP
 
-«1. Treasury
-2. Order book
-3. Minteo»
+«Mintea el LYNX que aporta»
 
 Precio de LYNX
 
@@ -561,6 +549,7 @@ Reglas específicas de estos mercados:
 - No generan emisión de LYNX (no se mintea LYNX por apostar LYNX).
 - Se les aplica la quema del 15% descrita en el PASO 17.
 - El fee del protocolo (10%) se cobra igualmente, repartido 5% stakers y 5% treasury, pero denominado en LYNX.
+  (Nota técnica, 14/12/2026: hoy el programa envía ese 10% entero a la tesorería en LYNX, porque las recompensas de staking se pagan en SOL. Pendiente de decidir si se alinea; ver docs/IMPROVEMENT_PROPOSALS.md, PM-19.)
 
 ---
 
@@ -574,7 +563,7 @@ Fee de los duelos 1v1:
 
 «10% del bote → 5% stakers de LYNX + 5% treasury»
 
-Es el mismo fee que se aplica a los eventos de predicción (PASO 2). Si el duelo queda sin ganador (empate o ninguna posición acierta), el bote completo pasa al treasury.
+Es el mismo fee que se aplica a los eventos de predicción (PASO 2). Los duelos 1v1 solo existen en mercados de dos resultados (Sí/No), así que siempre gana uno de los dos. En los mercados de tres resultados el duelo es 1v1vP: si ninguno de los dos usuarios acierta, gana el protocolo y el bote se reparte 50% stakers y 50% treasury (PASO 13).
 
 Ejemplo:
 
@@ -599,3 +588,32 @@ La alternativa planteada es descontar también esas dos bolsas, contando solo el
 Consecuencia práctica: al contar menos LYNX como circulante, el sistema permanece más tiempo en los tramos altos de emisión (100%, 80%, 70%…), por lo que se emite MÁS LYNX por cada SOL apostado durante más tiempo.
 
 Implementarlo requiere añadir contadores nuevos al programa on-chain y volver a desplegarlo con migración de cuentas.
+
+---
+
+🧾 PASO 20 — MERCADO EN EL QUE NADIE ACERTÓ
+
+Si nadie apostó al resultado ganador de un mercado, no hay a quién pagar: se cobra el 10% habitual (5% stakers y 5% treasury) y el 90% restante va también a la treasury (decisión confirmada el 14/12/2026).
+
+Para dar confianza, cada mercado muestra qué wallets administradoras lo resolvieron.
+
+---
+
+🛡️ PASO 21 — LÍMITES DE EXPOSICIÓN
+
+El programa limita cuánto SOL puede haber en juego:
+
+- por wallet, en una misma posición o duelo: 50.000 €
+- por mercado: 250.000 €
+- en total en la plataforma: 1.000.000 €
+
+Las cifras se fijan en SOL al cambio del día del lanzamiento y solo pueden cambiarse con las firmas de las wallets administradoras, tras una hora de espera.
+
+---
+
+🔐 PASO 22 — CUSTODIA Y ACCESO
+
+- LYNX nunca guarda fondos de los usuarios: cada apuesta, duelo, orden y cobro lo firma el propio usuario con su wallet y queda en la cadena de bloques.
+- Se entra solo con wallet (Phantom o Solflare). No hay cuentas de correo.
+- Se puede comprar SOL con tarjeta mediante MoonPay; llega directamente a la wallet del usuario.
+- El 60% de la emisión destinado al order book se pone a la venta a mano desde la wallet de treasury: la primera orden a 1 SOL por LYNX y después según el mercado.

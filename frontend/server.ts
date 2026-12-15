@@ -35,6 +35,22 @@ async function startServer() {
     backendOrigin.replace('//127.0.0.1', '//localhost'),
   ])];
 
+  // The SPA talks to the Solana RPC straight from the browser (SolanaProvider:
+  // VITE_SOLANA_RPC_URL, or the public cluster URL when unset). A paid node such
+  // as Helius lives on its own domain, so connect-src must name it or EVERY
+  // on-chain read and transaction is refused by the CSP ("Refused to connect").
+  // Added 2026-12-15 together with Helius as the chosen RPC (DECISIONS.md).
+  const rpcConnectSrc: string[] = ['https://*.helius-rpc.com', 'wss://*.helius-rpc.com'];
+  for (const raw of [process.env.VITE_SOLANA_RPC_URL, process.env.SOLANA_RPC_URL]) {
+    if (!raw) continue;
+    try {
+      const u = new URL(raw);
+      rpcConnectSrc.push(u.origin, u.origin.replace(/^http/, 'ws'));
+    } catch {
+      console.warn('[lynx-frontend] Ignoring invalid Solana RPC URL in the CSP');
+    }
+  }
+
   app.use(helmet({
     contentSecurityPolicy: {
       directives: {
@@ -55,6 +71,7 @@ async function startServer() {
           "https://ipapi.co",
           "wss:",
           "ws:",
+          ...new Set(rpcConnectSrc),
           ...(isProduction ? [] : devConnectSrc),
         ],
         imgSrc: ["'self'", "data:", "https://res.cloudinary.com"],

@@ -5,12 +5,12 @@ import { BarChart3, TrendingUp, ArrowUpDown, Loader2, Coins, Maximize2, Minimize
 import { cn } from '@/src/lib/utils';
 import { useTranslation } from 'react-i18next';
 import { useProgram, type OrderBookEntry, type OrderBook } from '@/src/hooks/useProgram';
-import { useWallet } from '@solana/wallet-adapter-react';
+import { useConnection, useWallet } from '@solana/wallet-adapter-react';
+import { getProtocolConfigInfo } from '@/src/lib/lynxProgram';
 import { eventBus } from '@/src/lib/eventBus';
 import { Market, Position, Candle } from '@/src/types';
 import { Area, AreaChart, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid, Line, LineChart, type TooltipValueType } from 'recharts';
 import { apiUrl } from '@/src/lib/api';
-import { getManagedWalletAddress, useManagedAuthSession } from '@/src/lib/auth';
 import { useToast } from '@/src/context/ToastContext';
 
 function MarketChart({ isLynxSol, market, chartType = 'line', chartRange = '1M', chartInterval = '1D', chartSize }: { isLynxSol: boolean; market: Market | null; chartType?: 'line' | 'candle'; chartRange?: string; chartInterval?: string; chartSize?: 'minimized' | 'normal' | 'expanded' }) {
@@ -217,8 +217,20 @@ export function OrderBookView({ readOnly = false, onAuthRequired }: { readOnly?:
   const { t } = useTranslation();
   const { addToast } = useToast();
   const { publicKey } = useWallet();
-  const managedSession = useManagedAuthSession();
-  const myWallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession) || '';
+  const { connection } = useConnection();
+  const myWallet = publicKey?.toBase58() || '';
+  // La wallet de tesorería puede vender desde la reserva del libro (el 60 % de
+  // la emisión, decisión 2026-12-14: se pone a la venta a mano).
+  const [isTreasury, setIsTreasury] = useState(false);
+  const [sellFromReserve, setSellFromReserve] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    if (!myWallet) { setIsTreasury(false); return; }
+    getProtocolConfigInfo(connection)
+      .then(({ treasury }) => { if (!cancelled) setIsTreasury(treasury.toBase58() === myWallet); })
+      .catch(() => { if (!cancelled) setIsTreasury(false); });
+    return () => { cancelled = true; };
+  }, [connection, myWallet]);
   const { fetchMarkets, executeTrade, executeLynxOrder, fetchOrderBook, cancelOrder, isLoading } = useProgram();
   const getOrderbookErrorMessage = (err: unknown, fallback: string) => {
     const message = getErrorMessage(err) || fallback;
@@ -355,7 +367,8 @@ export function OrderBookView({ readOnly = false, onAuthRequired }: { readOnly?:
         lynxSide === 'buy' ? 'BUY' : 'SELL',
         lynxOrderAmount,
         lynxTradeType === 'limit' ? lynxOrderPrice : undefined,
-        lynxTradeType
+        lynxTradeType,
+        { fromInitialSale: isTreasury && lynxSide === 'sell' && sellFromReserve }
       );
       const data = await fetchOrderBook('LYNX/SOL');
       setLynxOrderBook(data);
@@ -950,7 +963,7 @@ export function OrderBookView({ readOnly = false, onAuthRequired }: { readOnly?:
                           </div>
                           <div className="flex justify-between text-[7px] lg:text-[11px] font-bold items-center">
                             <span className="text-[#52525B] uppercase tracking-widest">{t('orderbook.fees', 'Fees')}</span>
-                            <span className="text-[#52525B] font-mono">0.05%</span>
+                            <span className="text-[#52525B] font-mono">0%</span>
                           </div>
                         </>
                       ) : (
@@ -961,7 +974,7 @@ export function OrderBookView({ readOnly = false, onAuthRequired }: { readOnly?:
                           </div>
                           <div className="flex justify-between text-[7px] lg:text-[11px] font-bold items-center">
                             <span className="text-[#52525B] uppercase tracking-widest">{t('orderbook.fees', 'Fees')}</span>
-                            <span className="text-[#52525B] font-mono">0.05%</span>
+                            <span className="text-[#52525B] font-mono">0%</span>
                           </div>
                           <div className="pt-1 lg:pt-2 border-t border-[#1F1F23] flex justify-between text-[7px] lg:text-[11px] font-bold items-center">
                             <span className="text-[#52525B] uppercase tracking-widest">{t('orderbook.payout', 'Payout')}</span>
@@ -970,6 +983,13 @@ export function OrderBookView({ readOnly = false, onAuthRequired }: { readOnly?:
                         </>
                       )}
                    </div>
+
+                   {isLynxSol && isTreasury && lynxSide === 'sell' && (
+                     <label className="flex items-center gap-2 text-[10px] lg:text-xs text-[#A1A1AA] cursor-pointer">
+                       <input type="checkbox" checked={sellFromReserve} onChange={(e) => setSellFromReserve(e.target.checked)} />
+                       {t('orderbook.sellFromReserve', 'Sell from the order-book reserve (60% of emission)')}
+                     </label>
+                   )}
 
                    <button 
                      onClick={isLynxSol ? handleLynxTrade : handlePredTrade}

@@ -45,10 +45,10 @@ export function DocsView() {
       id: "03",
       title: t('docs.step3Title', "LYNX Emission"),
       icon: <Coins className="w-5 h-5" />,
-      content: t('docs.step3Content', "Base emission is 1 LYNX per 1 SOL wagered in resolved SOL events, but the rate steps down as LYNX circulating supply grows (100% at launch, down to 2.5%). Of the LYNX emitted: 30% to users, 10% to treasury, 60% to the order book."),
+      content: t('docs.step3Content', "Base emission is 1 LYNX per 1 SOL wagered in resolved SOL events, but the rate steps down as LYNX circulating supply grows (100% at launch, down to 2.5%). Of that formula: 10% is minted to users, 10% to treasury and 60% to the order book; the remaining 20% is not minted."),
       color: "#14F195",
       details: [
-        { label: "Users", value: "30%" },
+        { label: "Users", value: "10%" },
         { label: "Treasury", value: "10%" },
         { label: "Market Sale", value: "60%", highlight: true }
       ]
@@ -71,8 +71,8 @@ export function DocsView() {
       content: t('docs.step5Content', "Trading is FREE: buying, selling and placing orders costs nothing. The protocol only charges the 10% event fee (5% stakers + 5% treasury), which also applies to duels."),
       color: "#FF4545",
       details: [
-        { label: "Global TX Fee", value: "0.1%" },
-        { label: "Goes to", value: "Treasury", highlight: true }
+        { label: "Trading fee", value: "0%" },
+        { label: "Event fee", value: "10%", highlight: true }
       ]
     },
     {

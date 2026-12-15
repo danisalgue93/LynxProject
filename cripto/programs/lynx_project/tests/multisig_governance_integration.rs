@@ -10,9 +10,10 @@ use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData, ToAccou
 use lynx_project::constants::GOVERNANCE_EXECUTION_DELAY_SECONDS;
 use lynx_project::state::{GovernanceAction, GovernanceProposal, Multisig, ProtocolConfig};
 use solana_program_test::{BanksClientError, ProgramTest, ProgramTestContext};
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account, clock::Clock, instruction::Instruction, native_token::LAMPORTS_PER_SOL,
-    pubkey::Pubkey, rent::Rent, signature::{Keypair, Signer}, system_program, transaction::Transaction,
+    pubkey::Pubkey, rent::Rent, signature::{Keypair, Signer}, transaction::Transaction,
 };
 use std::str::FromStr;
 
@@ -67,7 +68,7 @@ async fn two_of_two_governance_with_timelock() {
     // then rejects. Accounts present before start_with_context are counted in the
     // genesis capitalization, so warping is consistent.
     pt.add_account(admin.pubkey(), Account {
-        lamports: 10 * LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0,
+        lamports: 10 * LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0,
     });
     let mut ctx = pt.start_with_context().await;
     let base = 1_800_000_000i64;
@@ -77,7 +78,7 @@ async fn two_of_two_governance_with_timelock() {
     let init = Instruction {
         program_id: pid(),
         accounts: lynx_project::accounts::InitMultisig {
-            admin: admin.pubkey(), config: config_pda, multisig: multisig_pda, system_program: system_program::id(),
+            admin: admin.pubkey(), config: config_pda, multisig: multisig_pda, system_program: system_program::ID,
         }.to_account_metas(None),
         data: lynx_project::instruction::InitMultisig { signers: vec![admin.pubkey(), signer_b.pubkey()], threshold: 2 }.data(),
     };
@@ -88,7 +89,7 @@ async fn two_of_two_governance_with_timelock() {
         program_id: pid(),
         accounts: lynx_project::accounts::ProposeAction {
             config: config_pda, multisig: multisig_pda, proposal: proposal_pda,
-            proposer: admin.pubkey(), system_program: system_program::id(),
+            proposer: admin.pubkey(), system_program: system_program::ID,
         }.to_account_metas(None),
         data: lynx_project::instruction::ProposeAction { action: GovernanceAction::SetPaused { paused: true } }.data(),
     };

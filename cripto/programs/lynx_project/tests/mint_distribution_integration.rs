@@ -1,9 +1,10 @@
 //! Integration coverage for mint_lynx_distribution — the LYNX participation
 //! emission that every participant of a resolved SOL market claims for their own
-//! position. It mints new LYNX (30% to the participant, 60% to the order-book
-//! account, 10% base to treasury) prorated by the position's share of the pool,
-//! and routes the rounding remainder ("dust") to treasury so the minted total is
-//! exact. Driven against the REAL compiled program via BanksClient.
+//! position. It mints new LYNX (10% to the participant, 60% to the order-book
+//! account, 10% base to treasury — 80% of the tier formula; the other 20% is not
+//! minted) prorated by the position's share of the pool, and routes the rounding
+//! remainder ("dust") to treasury so the minted total is exact. Driven against
+//! the REAL compiled program via BanksClient.
 //!
 //! Two cases: a sole participant (position == whole pool, the clean split) and a
 //! fractional participant (a 20% position), which pins down that only true
@@ -48,7 +49,7 @@ fn mint_supply(a: &Account) -> u64 { spl_token::state::Mint::unpack(&a.data).unw
 /// Runs mint_lynx_distribution for a single position, submitted by its owner,
 /// and returns (holder, treasury, initial_sale, config.total_lynx_supply, mint.supply).
 async fn run_distribution(pool_total: u64, position_amount: u64) -> (u64, u64, u64, u64, u64) {
-    try_distribution(pool_total, position_amount, Crank::Owner, HolderAccount::Owner)
+    try_distribution(pool_total, position_amount, Crank::Owner, HolderAccount::Owner, false)
         .await
         .expect("participant must be able to mint their LYNX distribution")
 }
@@ -60,7 +61,7 @@ enum Crank {
     ThirdParty,
 }
 
-/// Whose token account is passed to receive the participant's 30%.
+/// Whose token account is passed to receive the participant's 10%.
 #[derive(Clone, Copy, PartialEq)]
 enum HolderAccount {
     Owner,
@@ -72,6 +73,7 @@ async fn try_distribution(
     position_amount: u64,
     crank: Crank,
     holder_account: HolderAccount,
+    paused: bool,
 ) -> Result<(u64, u64, u64, u64, u64), BanksClientError> {
     let market_id: u64 = 1;
     let holder = Keypair::new();
@@ -87,7 +89,7 @@ async fn try_distribution(
         admin: Pubkey::new_unique(), treasury: treasury_owner, lynx_mint,
         stake_vault: Pubkey::new_unique(), rewards_vault: Pubkey::new_unique(),
         total_lynx_supply: 0, total_lynx_burned: 0, total_staked: 0, reward_per_token_scaled: 0,
-        bump: cb, rewards_vault_bump: 0, paused: false, multisig_initialized: true,
+        bump: cb, rewards_vault_bump: 0, paused, multisig_initialized: true,
         protocol_duel_exposure: 0, max_protocol_duel_exposure: u64::MAX,
     };
     // Resolved SOL market, mint ratio frozen at 100% (10000 bps) so the emitted
@@ -124,7 +126,7 @@ async fn try_distribution(
     pt.add_account(sale_lynx, spl_token_account(lynx_mint, treasury_owner));
     let mut ctx = pt.start_with_context().await;
     ctx.set_account(&holder.pubkey(), &Account {
-        lamports: LAMPORTS_PER_SOL, data: vec![], owner: solana_sdk::system_program::id(), executable: false, rent_epoch: 0,
+        lamports: LAMPORTS_PER_SOL, data: vec![], owner: anchor_lang::system_program::ID, executable: false, rent_epoch: 0,
     }.into());
 
     // Crank::ThirdParty models the automatic-payout keeper: a signer that is NOT
@@ -160,48 +162,48 @@ async fn try_distribution(
 }
 
 #[tokio::test]
-async fn sole_participant_gets_the_full_30_60_10_split() {
+async fn sole_participant_gets_the_10_60_10_split() {
     // pool = 10 SOL, this position IS the whole pool. base = pool/1000 = 10_000_000
-    // micro-LYNX; ratio 100% -> total emission 10_000_000.
+    // micro-LYNX; ratio 100% -> formula 10_000_000, of which 80% is minted.
     let (holder, treasury, sale, supply, mint) = run_distribution(10 * LAMPORTS_PER_SOL, 10 * LAMPORTS_PER_SOL).await;
-    assert_eq!(holder, 3_000_000, "participant gets 30%");
+    assert_eq!(holder, 1_000_000, "participant gets 10%");
     assert_eq!(sale, 6_000_000, "order-book account gets 60%");
     assert_eq!(treasury, 1_000_000, "treasury gets its 10% share (no dust: splits evenly)");
-    assert_eq!(supply, 10_000_000, "config supply grows by exactly the emission");
-    assert_eq!(mint, 10_000_000, "mint supply grows by exactly the emission");
+    assert_eq!(supply, 8_000_000, "config supply grows by exactly the emission (80% of the formula)");
+    assert_eq!(mint, 8_000_000, "mint supply grows by exactly the emission; the other 20% is never minted");
 }
 
 #[tokio::test]
 async fn fractional_participant_only_mints_its_own_prorated_share() {
     // pool = 10 SOL, this position is 20% of it. The position's emission is 20% of
-    // the 10_000_000 total = 2_000_000; split 30/60/10 that's 600_000 / 1_200_000 / 200_000,
+    // the 10_000_000 formula = 2_000_000; split 10/60/10 that's 200_000 / 1_200_000 / 200_000,
     // all three exact, so there is no rounding dust and NOTHING beyond this position's own
     // share is minted. (A proration that measured dust against the whole-pool
     // emission would over-mint the other 80% to treasury.)
     let (holder, treasury, sale, supply, mint) = run_distribution(10 * LAMPORTS_PER_SOL, 2 * LAMPORTS_PER_SOL).await;
-    assert_eq!(holder, 600_000, "participant gets 30% of its own 20% share");
+    assert_eq!(holder, 200_000, "participant gets 10% of its own 20% share");
     assert_eq!(sale, 1_200_000, "order-book account gets 60% of its own 20% share");
     assert_eq!(treasury, 200_000, "treasury gets its 10% share plus any true rounding dust, not the un-emitted remainder");
-    assert_eq!(supply, 2_000_000, "config supply grows only by this position's prorated emission");
-    assert_eq!(mint, 2_000_000, "mint supply grows only by this position's prorated emission");
+    assert_eq!(supply, 1_600_000, "config supply grows only by this position's prorated emission");
+    assert_eq!(mint, 1_600_000, "mint supply grows only by this position's prorated emission");
 }
 
 // ---- permissionless distribution (automatic-payout keeper) ----------------
 //
 // mint_lynx_distribution no longer needs the participant's signature, so the
-// keeper can run it for everyone. The participant's 30% must still only ever
+// keeper can run it for everyone. The participant's 10% must still only ever
 // land in the position owner's own token account.
 
 #[tokio::test]
 async fn anyone_can_trigger_the_distribution_and_the_lynx_reaches_the_participant() {
     let (holder, treasury, sale, _, _) =
-        try_distribution(10 * LAMPORTS_PER_SOL, 10 * LAMPORTS_PER_SOL, Crank::ThirdParty, HolderAccount::Owner)
+        try_distribution(10 * LAMPORTS_PER_SOL, 10 * LAMPORTS_PER_SOL, Crank::ThirdParty, HolderAccount::Owner, false)
             .await
             .expect("the automatic-payout keeper must be able to run the distribution for a participant");
     assert_eq!(
         (holder, sale, treasury),
-        (3_000_000, 6_000_000, 1_000_000),
-        "same 30/60/10 split as when the participant submits it"
+        (1_000_000, 6_000_000, 1_000_000),
+        "same 10/60/10 split as when the participant submits it"
     );
 }
 
@@ -212,13 +214,29 @@ async fn the_participant_share_cannot_be_redirected() {
         10 * LAMPORTS_PER_SOL,
         Crank::ThirdParty,
         HolderAccount::SomeoneElse,
+        false,
     )
     .await
-    .expect_err("the participant's 30% must only ever land in the position owner's token account");
+    .expect_err("the participant's 10% must only ever land in the position owner's token account");
     match err {
         BanksClientError::TransactionError(TransactionError::InstructionError(_, InstructionError::Custom(code))) => {
             assert_eq!(code, u32::from(LynxError::Unauthorized))
         }
         other => panic!("expected Unauthorized, got: {other:?}"),
+    }
+}
+
+// The emergency pause stops new LYNX from being minted (LYNX-007). The position
+// is left untouched, so the distribution can run once the protocol is unpaused.
+#[tokio::test]
+async fn the_emergency_pause_blocks_the_distribution() {
+    let err = try_distribution(10 * LAMPORTS_PER_SOL, 10 * LAMPORTS_PER_SOL, Crank::ThirdParty, HolderAccount::Owner, true)
+        .await
+        .expect_err("no LYNX may be minted while the protocol is paused");
+    match err {
+        BanksClientError::TransactionError(TransactionError::InstructionError(_, InstructionError::Custom(code))) => {
+            assert_eq!(code, u32::from(LynxError::ProtocolPaused))
+        }
+        other => panic!("expected ProtocolPaused, got: {other:?}"),
     }
 }

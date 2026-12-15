@@ -7,7 +7,6 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/src/lib/utils';
 import { eventBus } from '@/src/lib/eventBus';
 import { useWallet } from '@solana/wallet-adapter-react';
-import { getManagedWalletAddress, useManagedAuthSession } from '@/src/lib/auth';
 
 interface DuelsGridProps {
   onCreateDuel?: () => void;
@@ -25,8 +24,7 @@ export function DuelsGrid({ onCreateDuel, readOnly = false }: DuelsGridProps) {
   // Sin él: los que puedes aceptar y los tuyos que aún no se han resuelto.
   const [showCompleted, setShowCompleted] = useState(false);
   const { publicKey } = useWallet();
-  const managedSession = useManagedAuthSession();
-  const wallet = publicKey?.toBase58() || getManagedWalletAddress(managedSession) || undefined;
+  const wallet = publicKey?.toBase58() || undefined;
 
   useEffect(() => {
     const loadDuels = async () => {

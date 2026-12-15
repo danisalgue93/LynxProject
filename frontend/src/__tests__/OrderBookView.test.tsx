@@ -13,6 +13,7 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => ({ publicKey: null, connected: false }),
+  useConnection: () => ({ connection: {} }),
 }));
 
 vi.mock('@/src/hooks/useProgram', () => ({
@@ -44,11 +45,6 @@ vi.mock('@/src/hooks/useProgram', () => ({
 
 vi.mock('@/src/context/ToastContext', () => ({
   useToast: () => ({ addToast: vi.fn() }),
-}));
-
-vi.mock('@/src/lib/auth', () => ({
-  getManagedWalletAddress: vi.fn().mockReturnValue(null),
-  useManagedAuthSession: vi.fn().mockReturnValue(null),
 }));
 
 vi.mock('@/src/lib/eventBus', () => ({

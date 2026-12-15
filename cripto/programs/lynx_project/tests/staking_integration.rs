@@ -12,6 +12,7 @@ use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData, ToAccou
 use lynx_project::constants::REWARD_SCALE;
 use lynx_project::state::{ProtocolConfig, RewardsVault, StakePosition};
 use solana_program_test::{BanksClientError, ProgramTest, ProgramTestContext};
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account,
     instruction::{Instruction, InstructionError},
@@ -21,7 +22,6 @@ use solana_sdk::{
     pubkey::Pubkey,
     rent::Rent,
     signature::{Keypair, Signer},
-    system_program,
     transaction::{Transaction, TransactionError},
 };
 use std::str::FromStr;
@@ -171,7 +171,7 @@ fn stake_ix(f: &Keys, owner: &Pubkey, user_lynx: Pubkey, amount: u64) -> Instruc
             lynx_mint: f.lynx_mint,
             owner: *owner,
             token_program: spl_token::id(),
-            system_program: system_program::id(),
+            system_program: system_program::ID,
         }
         .to_account_metas(None),
         data: lynx_project::instruction::StakeLynx { amount }.data(),
@@ -222,7 +222,7 @@ async fn stake_moves_tokens_into_the_vault_and_records_the_position() {
     f.ctx.set_account(&user_lynx, &spl_token_account(f.keys.lynx_mint, staker.pubkey(), 100 * MICRO).into());
     f.ctx.set_account(
         &staker.pubkey(),
-        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }.into(),
+        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }.into(),
     );
 
     send(&mut f.ctx, stake_ix(&f.keys, &staker.pubkey(), user_lynx, 40 * MICRO), &[&staker])
@@ -256,7 +256,7 @@ async fn a_new_staker_cannot_claim_rewards_accrued_before_they_staked() {
     f.ctx.set_account(&user_lynx, &spl_token_account(f.keys.lynx_mint, staker.pubkey(), 100 * MICRO).into());
     f.ctx.set_account(
         &staker.pubkey(),
-        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }.into(),
+        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }.into(),
     );
 
     send(&mut f.ctx, stake_ix(&f.keys, &staker.pubkey(), user_lynx, 50 * MICRO), &[&staker])
@@ -289,7 +289,7 @@ async fn unstake_returns_tokens_and_cannot_withdraw_more_than_staked() {
     f.ctx.set_account(&user_lynx, &spl_token_account(f.keys.lynx_mint, staker.pubkey(), 100 * MICRO).into());
     f.ctx.set_account(
         &staker.pubkey(),
-        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }.into(),
+        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }.into(),
     );
 
     send(&mut f.ctx, stake_ix(&f.keys, &staker.pubkey(), user_lynx, 100 * MICRO), &[&staker]).await.unwrap();
@@ -325,7 +325,7 @@ async fn rewards_cannot_be_claimed_twice() {
     f.ctx.set_account(&user_lynx, &spl_token_account(f.keys.lynx_mint, staker.pubkey(), 100 * MICRO).into());
     f.ctx.set_account(
         &staker.pubkey(),
-        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }.into(),
+        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }.into(),
     );
 
     // Stake while the accumulator is 0, so later accrual is genuinely theirs.
@@ -361,7 +361,7 @@ async fn rewards_cannot_be_claimed_twice() {
     let second_payer = Keypair::new();
     f.ctx.set_account(
         &second_payer.pubkey(),
-        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }.into(),
+        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }.into(),
     );
     let blockhash = f.ctx.banks_client.get_latest_blockhash().await.unwrap();
     let mut tx = Transaction::new_with_payer(
@@ -401,7 +401,7 @@ async fn staking_rejects_a_non_canonical_stake_vault() {
     f.ctx.set_account(&attacker_lynx, &spl_token_account(f.keys.lynx_mint, attacker.pubkey(), 50 * MICRO).into());
     f.ctx.set_account(
         &attacker.pubkey(),
-        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }.into(),
+        &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }.into(),
     );
 
     // A LYNX account the attacker controls — right mint, but NOT config.stake_vault.
@@ -439,7 +439,7 @@ async fn cannot_claim_rewards_from_another_stakers_position() {
     for kp in [&victim, &attacker] {
         f.ctx.set_account(
             &kp.pubkey(),
-            &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0 }.into(),
+            &Account { lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }.into(),
         );
     }
     send(&mut f.ctx, stake_ix(&f.keys, &victim.pubkey(), victim_lynx, 100 * MICRO), &[&victim]).await.unwrap();

@@ -12,13 +12,23 @@ use lynx_project::state::{
     MarketVault, Multisig, Outcome, ProtocolConfig, RewardsVault,
 };
 use solana_program_test::{ProgramTest, ProgramTestContext};
+use anchor_lang::system_program;
 use solana_sdk::{
     account::Account, clock::Clock, instruction::Instruction, native_token::LAMPORTS_PER_SOL,
-    pubkey::Pubkey, rent::Rent, signature::{Keypair, Signer}, system_program, transaction::Transaction,
+    pubkey::Pubkey, rent::Rent, signature::{Keypair, Signer}, transaction::Transaction,
 };
 use std::str::FromStr;
 
 fn pid() -> Pubkey { Pubkey::from_str("CiKuW8r71WnTLkGAKvFyYhtV2UhuJ4j8swDPDc8PEXvu").unwrap() }
+
+/// Límites de exposición sin tope (los casos de límites tienen su propia prueba).
+fn risk_limits_state(config: Pubkey) -> (Pubkey, lynx_project::state::RiskLimits) {
+    let (pda, bump) = Pubkey::find_program_address(&[b"risk_limits", config.as_ref()], &pid());
+    (pda, lynx_project::state::RiskLimits {
+        config, max_user_lamports: u64::MAX, max_market_lamports: u64::MAX, max_tvl_lamports: u64::MAX,
+        tvl_lamports: 0, bump,
+    })
+}
 fn bytes<T: AccountSerialize>(s: &T) -> Vec<u8> { let mut d = Vec::new(); s.try_serialize(&mut d).unwrap(); d }
 fn racct(data: Vec<u8>, extra: u64) -> Account {
     Account { lamports: Rent::default().minimum_balance(data.len()) + extra, data, owner: pid(), executable: false, rent_epoch: 0 }
@@ -72,7 +82,7 @@ async fn run_dispute(signer: &Keypair, signer_is_member: bool) -> Result<(), sol
     pt.add_account(multisig_pda, racct(bytes(&multisig_account(config_pda, &[member], msb)), 0));
     pt.add_account(market_pda, racct(bytes(&market), 0));
     pt.add_account(signer.pubkey(), Account {
-        lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0,
+        lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0,
     });
     let mut ctx = pt.start_with_context().await;
     // 100 s after the proposal.
@@ -164,8 +174,10 @@ async fn admin_fallback_resolves_a_market_after_the_oracle_deadline() {
     pt.add_account(vault_pda, racct(bytes(&MarketVault { market: market_pda, bump: vb }), 0));
     pt.add_account(rewards_pda, racct(bytes(&RewardsVault { bump: rvb }), 0));
     pt.add_account(proposal_key, racct(bytes(&proposal), 0));
+    let (rl_pda, rl) = risk_limits_state(config_pda);
+    pt.add_account(rl_pda, racct(bytes(&rl), 0));
     pt.add_account(treasury_owner, Account {
-        lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::id(), executable: false, rent_epoch: 0,
+        lamports: LAMPORTS_PER_SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0,
     });
     let mut ctx = pt.start_with_context().await;
     // Past the governance execution timelock.
@@ -176,6 +188,7 @@ async fn admin_fallback_resolves_a_market_after_the_oracle_deadline() {
         accounts: lynx_project::accounts::ExecuteResolveMarketAdmin {
             config: config_pda, multisig: multisig_pda, proposal: proposal_key, supply_twap: twap_pda,
             market: market_pda, vault: vault_pda, rewards_vault: rewards_pda, treasury: treasury_owner,
+            risk_limits: rl_pda,
         }.to_account_metas(None),
         data: lynx_project::instruction::ExecuteResolveMarketAdmin {}.data(),
     };

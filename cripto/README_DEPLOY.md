@@ -1,5 +1,7 @@
 # Deploying `lynx_project` to Devnet
 
+> **Aviso (2026-12-15):** desactualizado. El procedimiento vigente de compilar, probar y actualizar en devnet está en [../docs/SESSION_CONTEXT.md](../docs/SESSION_CONTEXT.md) («Dónde está todo»).
+
 This Anchor workspace targets Devnet by default.
 
 ## Build
