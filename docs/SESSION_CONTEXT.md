@@ -46,7 +46,8 @@
 - Todos los fallos LYNX-001 … 011 corregidos, con pruebas: programa 106,
   servidor 58, web 94 (todas correctas). **Programa actualizado en devnet** el
   2026-12-15 (bloque 533.376.880; sha256 `a4518b68…` verificado en la cadena).
-  Nada subido a GitHub todavía (cambios sin commit).
+  Todo guardado en Git (commit `bdff22f` en master, 2026-12-15); **sin subir
+  a GitHub** (push pendiente de la decisión del usuario).
 - LYNX-003 terminado: rutas, lógica interna (`state.ts` queda como registro de
   mercados, notificaciones e historial) y 10 tablas (migración
   `20261215000000_remove_legacy_engine`, **no aplicada en la base local**:
