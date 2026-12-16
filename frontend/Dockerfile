@@ -9,8 +9,11 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
+# --legacy-peer-deps: the tolerance local installs and CI get from .npmrc, which
+# is not in the image when `npm ci` runs. Without it `npm ci` stops on the
+# @eslint/js 10 / eslint 9 peer mismatch and the image does not build (LYNX-012).
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+RUN npm ci --ignore-scripts --legacy-peer-deps
 
 COPY . .
 
@@ -50,7 +53,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts
+RUN npm ci --omit=dev --ignore-scripts --legacy-peer-deps
 
 # Copy compiled server (dist/server.cjs) and built SPA
 COPY --from=builder /app/dist ./dist

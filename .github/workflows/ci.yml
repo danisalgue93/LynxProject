@@ -224,6 +224,15 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # LYNX-012: the image must carry the project's own Prisma and its engines,
+      # loadable on Alpine by the non-root user, so the `migrate` service and the
+      # server never download anything at start-up (--network none proves it).
+      - name: Smoke-test the backend image
+        run: |
+          docker run --rm --network none -e CHECKPOINT_DISABLE=1 --entrypoint sh \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_BACKEND }}:${{ github.sha }} \
+            -c 'npx --no-install prisma --version && node -e "require(\"@prisma/client\")"'
+
       - name: Build and push frontend
         uses: docker/build-push-action@v5
         with:

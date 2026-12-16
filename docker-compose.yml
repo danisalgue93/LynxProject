@@ -90,7 +90,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     command: >
-      sh -c "sh /scripts/pre-migration-backup.sh && npx prisma migrate deploy && echo 'Migrations applied'"
+      sh -c "sh /scripts/pre-migration-backup.sh && npx --no-install prisma migrate deploy && echo 'Migrations applied'"
     volumes:
       - ./scripts:/scripts:ro
     environment:

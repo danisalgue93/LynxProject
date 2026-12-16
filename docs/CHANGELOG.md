@@ -3,6 +3,17 @@
 Reconstruido a partir del historial Git (132 commits, 2026-04-30 → 2026-10-02)
 y de la conversación de desarrollo anterior. Lo más reciente, arriba.
 
+## 2026-12-16 — Imágenes Docker (LYNX-012) y revisión del despliegue
+
+- Primera subida a GitHub de todo lo anterior (`bdff22f`). Las pruebas de
+  programa, servidor y web pasan en GitHub, también la nueva de migraciones.
+- LYNX-012: las imágenes Docker no se construían (versiones de ESLint que no
+  encajan y Prisma ausente en la imagen final). Corregido; GitHub prueba ahora
+  la imagen del servidor sin red.
+- LYNX-013 (abierto): el despliegue completo con Docker tiene fallos sin probar
+  (falta `pg_dump`, copias sin guardar fuera del contenedor, SSL de PostgreSQL
+  mal configurado).
+
 ## 2026-12-15 (tarde) — Fin del motor interno y preparación de producción
 
 **Servidor** (58 pruebas; eran 66: se quitaron las 11 del motor borrado y hay 3 nuevas):

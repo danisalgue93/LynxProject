@@ -24,7 +24,7 @@ Leyenda: ✅ cumplido y verificado · 🟡 parcial · ❌ pendiente · 👤 depe
 
 | Elemento | Estado | Nota |
 |---|---|---|
-| Servidor (Docker) | 🟡 | Compose corregido (LYNX-004) y validado; falta probar un despliegue real |
+| Servidor (Docker) | 🟡 | Imágenes corregidas (LYNX-012); el despliegue completo tiene fallos sin probar (LYNX-013: `pg_dump`, copias, SSL de PostgreSQL) |
 | Web | 🟡 | Compila para producción; servida por nginx. CSP corregida (LYNX-010): antes bloqueaba el nodo de Solana en producción |
 | Base de datos | 🟡 | PostgreSQL + migraciones Prisma, verificadas desde cero (LYNX-009, también en CI); falta gestionada (RDS) 👤 |
 | Alojamiento | ❌ 👤 | AWS previsto |

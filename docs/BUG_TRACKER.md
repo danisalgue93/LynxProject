@@ -200,6 +200,44 @@ Estados: **ABIERTO** · **EN CURSO** · **CORREGIDO (pendiente de desplegar)** �
   «Todavía no hay operaciones». Prueba nueva en `api.test.ts`. Un gráfico real
   exige indexar las operaciones de la cadena (propuesta PM-20).
 
+### LYNX-012 — Las imágenes Docker no se podían construir
+- **Gravedad:** ALTA (sin imágenes no hay despliegue en producción).
+- **Archivos:** `backend/Dockerfile`, `frontend/Dockerfile`,
+  `backend/package.json`, `docker-compose.yml`, `.github/workflows/ci.yml`.
+- **Causa:** no se había visto porque GitHub solo construye las imágenes si el
+  programa compila, y no compilaba desde septiembre. Al subir el 2026-12-16
+  aparecieron dos fallos:
+  1. Dos piezas de ESLint (la herramienta que revisa el estilo del código) en
+     versiones que no encajan (`@eslint/js` 10 con `eslint` 9). En local y en las
+     pruebas lo tolera el fichero `.npmrc`, pero ese fichero no está dentro de la
+     imagen al instalar, así que `npm ci` se negaba a seguir (web y servidor).
+  2. La herramienta de Prisma no estaba en la imagen final del servidor (era
+     «de desarrollo»). `npx prisma` habría descargado entonces la versión más
+     nueva (la 8, en pruebas), que no acepta el esquema del proyecto. Lo usan la
+     propia imagen (`prisma generate`) y el servicio `migrate`.
+- **Estado:** CORREGIDO (2026-12-16): `--legacy-peer-deps` en los `npm ci` de las
+  dos imágenes; `prisma` pasa a dependencia normal (misma versión 6.19.3);
+  `npx --no-install` para que nunca descargue otra versión; OpenSSL en la imagen
+  (lo necesita Prisma en Alpine). GitHub prueba ahora la imagen sin red y con el
+  usuario sin privilegios. Instalación verificada en local; la construcción la
+  verifica GitHub. Arreglo de fondo pendiente: alinear las versiones de ESLint.
+
+### LYNX-013 — El despliegue completo con Docker no está probado y tiene fallos
+- **Gravedad:** ALTA para producción (no afecta a las pruebas en devnet).
+- **Archivos:** `docker-compose.yml`, `scripts/pre-migration-backup.sh`.
+- **Visto al revisar LYNX-012 (sin poder probarlo: Docker no está en marcha):**
+  1. El servicio `migrate` hace una copia con `pg_dump` antes de migrar, pero la
+     imagen del servidor no trae `pg_dump`: la copia falla y, como debe, la
+     migración no se ejecuta. El despliegue se queda parado.
+  2. Esa copia se guarda dentro del contenedor (`/backups` no está montado en
+     una carpeta del servidor): se perdería al borrar el contenedor.
+  3. El cifrado (SSL) de PostgreSQL se escribe en un fichero de configuración
+     que PostgreSQL no lee (`/var/lib/postgresql/postgresql.conf`, fuera de la
+     carpeta de datos) y la clave queda con un dueño que PostgreSQL no puede
+     leer. El servidor exige SSL (`sslmode=require`), así que no podría
+     conectar con la base de datos.
+- **Estado:** ABIERTO. Necesita una prueba completa con Docker en marcha.
+
 ### Pendientes menores vistos el 2026-12-15 (sin corregir)
 - Las fuentes tipográficas de Google (Inter, JetBrains Mono, DM Sans) no cargan
   porque la CSP no las permite: la web usa la letra de reserva. Recomendación:
