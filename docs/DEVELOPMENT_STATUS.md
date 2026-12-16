@@ -101,10 +101,10 @@ inspección del código documentada. Que exista código no basta.
 | Despliegue en devnet | TERMINADO Y VERIFICADO (último: 2026-12-15, SBPF v3, binario comprobado byte a byte) |
 | Arranque local (`arrancar-lynx.bat`) | TERMINADO Y VERIFICADO (2026-10-02) |
 | `scripts/dev_stack.sh` | CORREGIDO (LYNX-005) |
-| Docker Compose de producción | CORREGIDO (LYNX-004); validado, no probado en un servidor real |
+| Docker Compose de producción | CORREGIDO (LYNX-004, 012, 013) y PROBADO en local de principio a fin (2026-12-16); falta un servidor real |
 | CI de GitHub | IMPLEMENTADO; resultado del último envío no comprobado |
 | Nodo RPC de pago | PENDIENTE 👤 (la web ya lo admite en su CSP, LYNX-010) |
-| Copias de seguridad / restauración / marcha atrás | PARCIAL: copia y restauración ensayadas en local (2026-12-15, filas idénticas); faltan copias periódicas y ensayo en el servidor real |
+| Copias de seguridad / restauración / marcha atrás | PARCIAL: copia y restauración ensayadas en local (2026-12-15, filas idénticas) y dentro de Docker con los pasos del RUNBOOK (2026-12-16); faltan copias periódicas y ensayo en el servidor real |
 | Monitorización y alertas (Sentry, correo) | PARCIAL (código listo, cuentas sin configurar) |
 | Autoridad de actualización del programa | PENDIENTE (una sola clave, que además es la tesorería en devnet) |
 | Auditoría externa | NO SE HARÁ (riesgo asumido por el propietario, 2026-12-14) |

@@ -43,8 +43,8 @@
 - Más detalle: `DEVNET.md` y la memoria de la sesión anterior.
 
 ## Estado actual (2026-12-16)
-- Todos los fallos LYNX-001 … 012 corregidos (LYNX-013, despliegue con Docker,
-  abierto), con pruebas: programa 106,
+- Todos los fallos LYNX-001 … 013 corregidos (LYNX-013: despliegue completo con
+  Docker probado en local el 2026-12-16), con pruebas: programa 106,
   servidor 58, web 94 (todas correctas). **Programa actualizado en devnet** el
   2026-12-15 (bloque 533.376.880; sha256 `a4518b68…` verificado en la cadena).
   Todo guardado en Git y subido a GitHub (master, 2026-12-16). En GitHub pasan

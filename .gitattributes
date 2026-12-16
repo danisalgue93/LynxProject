@@ -1,0 +1,4 @@
+# Shell scripts run inside Linux containers: they must keep LF line endings even
+# when checked out on Windows (core.autocrlf=true turned them into CRLF and
+# `sh` then fails on the stray \r). LYNX-013.
+*.sh text eol=lf

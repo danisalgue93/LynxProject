@@ -222,21 +222,45 @@ Estados: **ABIERTO** · **EN CURSO** · **CORREGIDO (pendiente de desplegar)** �
   usuario sin privilegios. Instalación verificada en local; la construcción la
   verifica GitHub. Arreglo de fondo pendiente: alinear las versiones de ESLint.
 
-### LYNX-013 — El despliegue completo con Docker no está probado y tiene fallos
+### LYNX-013 — El despliegue completo con Docker no funcionaba
 - **Gravedad:** ALTA para producción (no afecta a las pruebas en devnet).
-- **Archivos:** `docker-compose.yml`, `scripts/pre-migration-backup.sh`.
-- **Visto al revisar LYNX-012 (sin poder probarlo: Docker no está en marcha):**
-  1. El servicio `migrate` hace una copia con `pg_dump` antes de migrar, pero la
-     imagen del servidor no trae `pg_dump`: la copia falla y, como debe, la
-     migración no se ejecuta. El despliegue se queda parado.
-  2. Esa copia se guarda dentro del contenedor (`/backups` no está montado en
-     una carpeta del servidor): se perdería al borrar el contenedor.
-  3. El cifrado (SSL) de PostgreSQL se escribe en un fichero de configuración
-     que PostgreSQL no lee (`/var/lib/postgresql/postgresql.conf`, fuera de la
-     carpeta de datos) y la clave queda con un dueño que PostgreSQL no puede
-     leer. El servidor exige SSL (`sslmode=require`), así que no podría
-     conectar con la base de datos.
-- **Estado:** ABIERTO. Necesita una prueba completa con Docker en marcha.
+- **Archivos:** `docker-compose.yml`, `postgres/` (nuevo), `backend/Dockerfile`,
+  `frontend/Dockerfile`, `frontend/server.ts`, `frontend/package.json`,
+  `backend/src/server.ts`, `backend/src/economy.ts`, `nginx/nginx.conf`,
+  `scripts/pre-migration-backup.sh`, `.gitattributes` (nuevo), `RUNBOOK.md`.
+- **Causa:** el despliegue con `docker compose` nunca se había probado entero.
+  Prueba completa en local el 2026-12-16 (valores de prueba, borrados después);
+  cada fallo tapaba al siguiente:
+  1. **PostgreSQL no arrancaba nunca** (se reiniciaba en bucle): la imagen no
+     trae `openssl` para crear el certificado, la orden estaba partida en
+     trozos por el formato YAML, y la configuración de cifrado (SSL) se escribía
+     en un fichero que PostgreSQL no lee.
+  2. **La migración se paraba:** la copia previa usa `pg_dump`, que no estaba en
+     la imagen; y la copia se habría guardado dentro del contenedor (se pierde).
+  3. **El script de copia tenía finales de línea de Windows** en este ordenador:
+     así no funciona dentro de Docker.
+  4. **El servidor se paraba al arrancar:** exigía `TREASURY_WALLET`, que Docker
+     no le pasaba y que el servidor ya no usa.
+  5. **El servidor parecía caído:** su comprobación de salud llegaba por HTTP
+     interno y el servidor la redirigía a la dirección pública HTTPS. Además
+     `localhost` en Alpine apunta primero a IPv6 y el servidor escucha en IPv4.
+  6. **El servidor de la web no arrancaba:** necesitaba `cors` y `vite`, piezas
+     «de desarrollo» que no están en la imagen de producción.
+  7. **nginx no atendía ninguna petición:** sin los permisos `SETUID`/`SETGID`
+     sus procesos de trabajo morían al empezar; su comprobación de salud
+     (`nginx -t`) solo revisaba la configuración y seguía en verde.
+  8. **La pestaña «Administración» no habría cargado:** nginx no enviaba
+     `/admin/` al servidor (iba a la web, que devuelve la página).
+- **Estado:** CORREGIDO (2026-12-16) y **probado en local de principio a fin**:
+  todos los contenedores sanos; base de datos con cifrado (3 conexiones, todas
+  cifradas); 14 migraciones aplicadas con copia previa en `./backups`; web por
+  HTTPS, `/api`, `/admin` (responde el servidor), tiempo real (Socket.IO),
+  HTTP → HTTPS y una sola política de seguridad. **Restauración ensayada** con
+  los pasos de `RUNBOOK.md` §2: la base vuelve exactamente al estado de la copia.
+  Servidor 58/58 y web 94/94. GitHub comprueba ahora también que la web arranca
+  y que la imagen de migración trae `pg_dump`.
+- **Sin probar:** un servidor real con dominio y certificados de Let's Encrypt
+  (la prueba usó un certificado propio en los puertos 8080/8443).
 
 ### Pendientes menores vistos el 2026-12-15 (sin corregir)
 - Las fuentes tipográficas de Google (Inter, JetBrains Mono, DM Sans) no cargan
@@ -247,6 +271,13 @@ Estados: **ABIERTO** · **EN CURSO** · **CORREGIDO (pendiente de desplegar)** �
   billetera para cargar contratos o desplegar datos iniciales» (restos del modo
   de datos de ejemplo); ahora dice que no hay mercados abiertos y que vuelvas
   pronto.
+- (Visto el 2026-12-16, sin efecto hoy) El reenvío `/api` del servidor de la web
+  (`frontend/server.ts`) marca las peticiones como HTTP porque no confía en
+  nginx (`trust proxy`), y el servidor las redirigiría. Con docker-compose no
+  se usa (nginx manda `/api` directo al servidor); solo importaría en un
+  despliegue sin nginx.
+- (Visto el 2026-12-16) Las versiones de ESLint no encajan (`@eslint/js` 10 con
+  `eslint` 9); se tolera con `legacy-peer-deps` (LYNX-012). Conviene alinearlas.
 
 ---
 

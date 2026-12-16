@@ -5,7 +5,6 @@ import compression from 'compression';
 import path from 'path';
 import cors from 'cors';
 import { createHmac } from 'crypto';
-import { createServer as createViteServer } from 'vite';
 import http from 'http';
 
 async function startServer() {
@@ -207,6 +206,10 @@ async function startServer() {
 
   // ── Static file serving ───────────────────────────────────────────────────────
   if (!isProduction) {
+    // Loaded only in development: vite is a dev dependency, missing from the
+    // production image, and a top-level import crashed the server there
+    // (LYNX-013).
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

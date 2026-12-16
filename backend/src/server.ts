@@ -189,6 +189,18 @@ if (process.env.NODE_ENV === 'production') {
   // target, preventing Host-header injection attacks.
   const appHost = (process.env.APP_URL || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
   app.use((req, res, next) => {
+    // Health checks (Docker, load balancers) call the container directly over
+    // plain HTTP; redirecting them to the public HTTPS address made the backend
+    // look down forever, so docker-compose never started the web (LYNX-013).
+    // The basic health payload is public anyway; the detailed one (x-admin-token)
+    // still requires HTTPS.
+    const isPlainHealthCheck = req.path === '/api/health'
+      && (req.method === 'GET' || req.method === 'HEAD')
+      && !req.header('x-admin-token');
+    if (isPlainHealthCheck) {
+      next();
+      return;
+    }
     if (req.headers['x-forwarded-proto'] !== 'https') {
       if (appHost) {
         res.redirect(301, `https://${appHost}${req.originalUrl}`);

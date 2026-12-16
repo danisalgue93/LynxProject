@@ -22,8 +22,8 @@ COPY prisma ./prisma
 # --no-install: use the project's Prisma 6, never download another version.
 RUN npx --no-install prisma generate && npm run build
 
-# ── Stage 2: production image ────────────────────────────────────────────────
-FROM node:20-alpine AS runner
+# ── Stage 2: runtime shared by the migration job and the server ─────────────
+FROM node:20-alpine AS runtime
 
 # Security: run as non-root user
 RUN addgroup -S lynx && adduser -S lynx -G lynx
@@ -48,6 +48,19 @@ RUN npx --no-install prisma generate
 # Copy compiled output
 COPY --from=builder /app/dist ./dist
 
+# ── Stage 3: one-shot migration job (docker-compose `migrate`) ───────────────
+# Adds pg_dump/psql for scripts/pre-migration-backup.sh, which refuses to
+# migrate without a backup: without them every deploy stopped there (LYNX-013).
+# The client major version must match the server's (postgres:16 in compose).
+# It stays root so it can write the backup into the host folder ./backups,
+# whatever that folder's owner is; it exposes no port and exits when done.
+FROM runtime AS migrate
+RUN apk add --no-cache postgresql16-client
+CMD ["npx", "--no-install", "prisma", "migrate", "deploy"]
+
+# ── Stage 4 (default): the server ────────────────────────────────────────────
+FROM runtime AS runner
+
 # Switch to non-root
 USER lynx
 
@@ -55,6 +68,6 @@ EXPOSE 4000
 
 # Healthcheck so Docker / k8s knows when the container is ready
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD nc -z localhost 4000 || exit 1
+  CMD nc -z 127.0.0.1 4000 || exit 1
 
 CMD ["node", "dist/src/server.js"]

@@ -254,3 +254,33 @@ jobs:
             VITE_LYNX_MINT=${{ vars.VITE_LYNX_MINT }}
             VITE_SENTRY_DSN=${{ secrets.VITE_SENTRY_DSN }}
             VITE_SENTRY_TRACES_SAMPLE_RATE=${{ vars.VITE_SENTRY_TRACES_SAMPLE_RATE || '0.1' }}
+
+      # LYNX-013: the web server must start with production dependencies only
+      # (it crashed on `cors` and `vite`, dev dependencies missing from the image).
+      - name: Smoke-test the frontend image
+        run: |
+          docker run -d --name lynx-web-smoke --network none \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_FRONTEND }}:${{ github.sha }}
+          for i in $(seq 1 30); do
+            if docker exec lynx-web-smoke wget -qO- http://127.0.0.1:3000/healthz; then exit 0; fi
+            sleep 2
+          done
+          docker logs lynx-web-smoke
+          exit 1
+
+      # LYNX-013: the compose `migrate` job needs pg_dump (the backup that must
+      # succeed before any migration) and the project's own Prisma.
+      - name: Build the migration image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./backend
+          target: migrate
+          load: true
+          push: false
+          tags: lynx-migrate-check
+          cache-from: type=gha
+
+      - name: Smoke-test the migration image
+        run: |
+          docker run --rm --network none -e CHECKPOINT_DISABLE=1 lynx-migrate-check \
+            sh -c 'pg_dump --version && psql --version && npx --no-install prisma --version'

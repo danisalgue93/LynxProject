@@ -24,7 +24,7 @@ Leyenda: ✅ cumplido y verificado · 🟡 parcial · ❌ pendiente · 👤 depe
 
 | Elemento | Estado | Nota |
 |---|---|---|
-| Servidor (Docker) | 🟡 | Imágenes corregidas (LYNX-012); el despliegue completo tiene fallos sin probar (LYNX-013: `pg_dump`, copias, SSL de PostgreSQL) |
+| Servidor (Docker) | 🟡 | Imágenes (LYNX-012) y despliegue completo (LYNX-013) corregidos y probados en local, con ensayo de restauración; falta un servidor real con dominio y Let's Encrypt 👤 |
 | Web | 🟡 | Compila para producción; servida por nginx. CSP corregida (LYNX-010): antes bloqueaba el nodo de Solana en producción |
 | Base de datos | 🟡 | PostgreSQL + migraciones Prisma, verificadas desde cero (LYNX-009, también en CI); falta gestionada (RDS) 👤 |
 | Alojamiento | ❌ 👤 | AWS previsto |
@@ -33,7 +33,7 @@ Leyenda: ✅ cumplido y verificado · 🟡 parcial · ❌ pendiente · 👤 depe
 | Variables de entorno | 🟡 | `scripts/validate-env.sh` al día (comprueba también los ficheros secretos) |
 | Secretos | 🟡 | Soporte de secretos por fichero; falta gestor de secretos 👤 |
 | CI/CD | 🟡 | CI completa; despliegue continuo no configurado |
-| Copias de seguridad | 🟡 | Script previo a migraciones; copia y restauración ensayadas en local (2026-12-15); faltan copias periódicas 👤 |
+| Copias de seguridad | 🟡 | Copia previa a cada migración (en `./backups`); copia y restauración ensayadas en local (2026-12-15) y dentro de Docker con los pasos del RUNBOOK (2026-12-16); faltan copias periódicas 👤 |
 | Monitorización / alertas | 🟡 | Sentry integrado; faltan cuentas, reglas y responsables 👤 |
 | Escalabilidad | 🟡 | Una sola instancia del servidor (por diseño) |
 | Recuperación y marcha atrás | 🟡 | `RUNBOOK.md` escrito, nunca ensayado |

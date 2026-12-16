@@ -10,9 +10,13 @@ y de la conversación de desarrollo anterior. Lo más reciente, arriba.
 - LYNX-012: las imágenes Docker no se construían (versiones de ESLint que no
   encajan y Prisma ausente en la imagen final). Corregido; GitHub prueba ahora
   la imagen del servidor sin red.
-- LYNX-013 (abierto): el despliegue completo con Docker tiene fallos sin probar
-  (falta `pg_dump`, copias sin guardar fuera del contenedor, SSL de PostgreSQL
-  mal configurado).
+- LYNX-013: el despliegue completo con Docker no funcionaba (8 fallos encadenados:
+  PostgreSQL no arrancaba, la migración se paraba, el servidor y la web no
+  arrancaban, nginx no atendía y `/admin` no llegaba al servidor). Corregido y
+  probado en local de principio a fin, con ensayo de restauración de la copia.
+  Imagen propia de PostgreSQL (`postgres/`), imagen de migración con `pg_dump`,
+  copias en `./backups`, `.gitattributes` para los scripts. GitHub comprueba
+  además que la web arranca y que la migración trae `pg_dump`.
 
 ## 2026-12-15 (tarde) — Fin del motor interno y preparación de producción
 

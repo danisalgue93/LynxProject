@@ -24,29 +24,17 @@ services:
 
   # ── PostgreSQL ───────────────────────────────────────────────────────────────
   postgres:
-    image: postgres:16-alpine
+    # postgres:16-alpine + openssl: TLS on the internal network (matches
+    # sslmode=require in the backend DATABASE_URL). The self-signed certificate
+    # is created on first start by postgres/ssl-entrypoint.sh; to use your own,
+    # mount server.crt / server.key at /var/lib/postgresql/certs/. LYNX-013: the
+    # previous inline command crash-looped (no openssl in the image) and wrote
+    # the SSL settings to a file PostgreSQL never reads.
+    build:
+      context: ./postgres
     restart: unless-stopped
     # AP-03: Security restrictions for database service (no user/cap_drop to avoid breaking pg_isready)
     security_opt: ["no-new-privileges:true"]
-    # Enable TLS for PostgreSQL connections (matches sslmode=require in backend DATABASE_URL).
-    # For production, mount real certificates at /var/lib/postgresql/certs/ instead of
-    # using the self-signed certs generated here (which are sufficient for
-    # encryption-in-transit within a Docker network but lack CA trust).
-    command: >
-      sh -c "
-        if [ ! -f /var/lib/postgresql/certs/server.crt ]; then
-          mkdir -p /var/lib/postgresql/certs &&
-          openssl req -new -x509 -days 3650 -nodes
-            -text -keyout /var/lib/postgresql/certs/server.key
-            -out /var/lib/postgresql/certs/server.crt
-            -subj '/CN=postgres-internal' 2>/dev/null;
-        fi &&
-        chmod 600 /var/lib/postgresql/certs/server.key &&
-        echo 'ssl = on' >> /var/lib/postgresql/postgresql.conf &&
-        echo "ssl_cert_file = '/var/lib/postgresql/certs/server.crt'" >> /var/lib/postgresql/postgresql.conf &&
-        echo "ssl_key_file = '/var/lib/postgresql/certs/server.key'" >> /var/lib/postgresql/postgresql.conf &&
-        docker-entrypoint.sh postgres
-      "
     deploy:
       resources:
         limits:
@@ -89,12 +77,17 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: migrate          # the server image + pg_dump/psql for the backup
     command: >
       sh -c "sh /scripts/pre-migration-backup.sh && npx --no-install prisma migrate deploy && echo 'Migrations applied'"
     volumes:
       - ./scripts:/scripts:ro
+      # Pre-migration backups land in ./backups on the host (gitignored), so they
+      # survive the container and `docker compose down -v` (LYNX-013).
+      - ./backups:/backups
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-lynx}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lynx_market}?schema=public&sslmode=require
+      CHECKPOINT_DISABLE: "1"   # no Prisma usage telemetry / update checks
     depends_on:
       postgres:
         condition: service_healthy
@@ -173,7 +166,9 @@ services:
     secrets:
       - keeper_keypair
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:4000/api/health || exit 1"]
+      # 127.0.0.1, not localhost: in Alpine localhost is ::1 first, and the
+      # server listens on IPv4 only.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/api/health || exit 1"]
       interval: 30s
       timeout: 5s
       start_period: 20s
@@ -233,7 +228,10 @@ services:
     # AP-03: Container security hardening (nginx runs as root by default for port 80/443)
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
-    cap_add: ["NET_BIND_SERVICE", "CHOWN"]
+    # SETUID/SETGID: the master (root) starts its workers as the `nginx` user;
+    # without them every worker died at start and no request was answered
+    # (LYNX-013).
+    cap_add: ["NET_BIND_SERVICE", "CHOWN", "SETUID", "SETGID"]
     read_only: true
     tmpfs:
       - /tmp
@@ -258,7 +256,7 @@ services:
         condition: service_healthy
     networks: [lynx]
     healthcheck:
-      test: ["CMD-SHELL", "nginx -t 2>/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3

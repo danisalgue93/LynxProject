@@ -129,6 +129,10 @@ autonomía si me das luz verde general.
   social diferencial frente a Polymarket.
 - **PM-18 — Mercados creados por usuarios** con fianza en LYNX (quemada si el
   mercado es inválido): da utilidad al token sin depender de la emisión.
+- **PM-21 — Prueba automática del despliegue completo** (2026-12-16): que
+  GitHub levante todo `docker compose` (base de datos, migración, servidor, web
+  y nginx) con valores de prueba y compruebe las mismas cosas que la prueba
+  manual de LYNX-013. Evitaría que vuelva a romperse sin que nadie lo vea. M.
 - **PM-20 — Gráficos de precio reales** (2026-12-15): indexar las operaciones
   de la cadena (cruces del libro LYNX/SOL y apuestas) para dibujar el precio y
   la probabilidad histórica. Hoy los gráficos están vacíos (LYNX-011). M.

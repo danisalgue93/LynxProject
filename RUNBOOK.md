@@ -95,23 +95,27 @@ Watch Sentry for 15 minutes before declaring the incident over.
 
 ## 2. Restoring the database
 
-Backups are written by `scripts/pre-migration-backup.sh` to `/backups`, and the
-five most recent are kept. The migration is blocked if the backup fails — see
-that script.
+Backups are written by `scripts/pre-migration-backup.sh`, which the compose
+`migrate` service runs before every migration, to the `./backups` folder next to
+`docker-compose.yml` (gitignored), and the five most recent are kept. The
+migration is blocked if the backup fails — see that script. The `migrate` image
+carries `pg_dump`/`psql` 16, so the commands below need nothing on the host.
 
 ```bash
 # 1. Stop traffic (§1.1) and stop the backend so nothing writes during restore.
 docker compose stop backend
 
 # 2. Pick the backup. They are named pre_migration_<UTC timestamp>.sql
-ls -lt /backups/pre_migration_*.sql | head
+ls -lt backups/pre_migration_*.sql | head
 
 # 3. Restore. The dump was taken with --clean --if-exists, so it drops and
-#    recreates objects itself.
-psql "$DATABASE_URL" -f /backups/pre_migration_<timestamp>.sql
+#    recreates objects itself. psql rejects Prisma's ?schema= parameter, so the
+#    query string of DATABASE_URL is cut off.
+docker compose run --rm --no-deps --entrypoint sh migrate -c \
+  'psql "${DATABASE_URL%%\?*}?sslmode=require" -v ON_ERROR_STOP=1 -f /backups/pre_migration_<timestamp>.sql'
 
 # 4. Confirm the schema matches the app version you are running.
-cd backend && npx prisma migrate status
+docker compose run --rm --no-deps --entrypoint sh migrate -c 'npx --no-install prisma migrate status'
 
 # 5. Restart and verify (§1.4, §1.5).
 docker compose up -d backend
